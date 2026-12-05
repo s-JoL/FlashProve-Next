@@ -1,366 +1,333 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Asynchronous `reply_zk` prover daemon (`spool/pending` -> GPU proof -> isolated CPU self-check -> `spool/ready`).
+"""Asynchronous `FPN2 Relation 2 v2` GPU Prover Daemon (`v3.0`).
 
-  python integrations/vllm/prover_daemon.py --model PATH/TO/Qwen3-0.6B --store STORE_DIR --spool SPOOL \
-      [--m-c 210] [--m-g 105] [--profile-name qwen3-0.6b-sec315] [--vram-gb 11.5]
+  python3 integrations/vllm/prover_daemon.py --model PATH/TO/Qwen3-0.6B --store STORE_DIR --spool SPOOL
 
-For every job written by `fpn_vllm_server.py`:
-  1. Atomically claims `pending/<id>` -> `working/<owner>/<id>`.
-  2. Commits `H` (`RZ.make_wit`) and proves `RZ.prove` on GPU (`FPN_OOC=1`).
-  3. Packages `FPNZK1` bundle (`flashprove_next.reply_bundle.pack_bundle`).
-  4. Runs `verifier/fpn_verify.py` in an isolated CPU-only subprocess (`python -I`, `CUDA_VISIBLE_DEVICES=""`)
-     against the published `model_id` and public `(request.json, reply.json, nonce, --tokenizer)`.
-  5. Moves the proof to `ready/` ONLY on exit code 0 + `"VERIFIED"`; otherwise records `failed/<id>` (`HTTP 409 withheld`).
+For every job queued by `integrations/vllm/fpn_vllm_server.py`:
+  1. Atomically claims `pending/<id>.job` -> `working/<owner>/<id>.job`.
+  2. Extracts the welded `FullInferenceWitness` (`extract_welded_witness`) and proves an `8 MiB`
+     `FPN2 Relation 2 v2` (`Q = 128`, `DESC_VERSION_V2 = 2`) proof on GPU (`CE.CudaEngine()`).
+  3. Runs an isolated CPU-only (`CUDA_VISIBLE_DEVICES=""`) self-check via zero-dependency Rust
+     `core/target/release/fpn-verify` against `(circuit_root, stmt_digest, pub.bin, desc.bin)`.
+  4. Publishes `ready/<id>.proof` + `ready/<id>.json` ONLY on exit code 0 + `"VERIFIED"`;
+     otherwise records `failed/<id>.json` (`HTTP 409 withheld`).
 """
 from __future__ import annotations
 
 import argparse
-import fcntl
+from collections import OrderedDict
 import gc
-import heapq
+import hashlib
 import json
-import math
 import os
+import pickle
 import signal
 import subprocess
 import sys
-import threading
+import tempfile
 import time
+from pathlib import Path
 
-import numpy as np
+import torch
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-for p in (HERE, ROOT):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+for p in (HERE, ROOT, ROOT / "prover", ROOT / "serve", ROOT / "verifier" / "python"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
+from fpn_serve.capture.ports import CaptureLayout, CaptureOptions, CaptureTier, ModelDims  # noqa: E402
+from prover.fpn_prover.backend import batch_prover as BP  # noqa: E402
+from prover.fpn_prover.backend import cuda_engine as CE  # noqa: E402
+from prover.fpn_prover.backend import field_gpu as FG  # noqa: E402
+from prover.fpn_prover.circuit import llm_v3 as LV3  # noqa: E402
+from prover.fpn_prover.runtime import full_model_commit as FMC  # noqa: E402
+from prover.fpn_prover.runtime import full_trace_commit as FTC  # noqa: E402
+from prover.fpn_prover.runtime import full_witness as FW  # noqa: E402
+from prover.fpn_prover.runtime import json_dfa as JD  # noqa: E402
+from prover.fpn_prover.runtime import ni_compact_slice as NCS  # noqa: E402
+from prover.fpn_prover.runtime import pagestore_bridge as PSB  # noqa: E402
+from prover.fpn_prover.runtime import streaming_witness as SW  # noqa: E402
+from prover.fpn_prover.runtime import unified_weights as UW  # noqa: E402
 from spool import Spool  # noqa: E402
-from flashprove_next import modelcommit as MC  # noqa: E402
-from flashprove_next import reply_bundle as RB  # noqa: E402
-from flashprove_next import reply_zk as RZ  # noqa: E402
-from flashprove_next import sampling_v3 as S3  # noqa: E402
-from flashprove_next import zk_flat as Z  # noqa: E402
-from flashprove_next.field import CPU, gpu_backend  # noqa: E402
 
-VERIFY_CLI = os.path.join(ROOT, "verifier", "fpn_verify.py")
 STOP = {"n": 0}
 
 
-def _sig(signum, frame):
+def _sig(_signum, _frame):
     STOP["n"] += 1
     if STOP["n"] > 1:
         os._exit(130)
 
 
-class Releaser(threading.Thread):
-    def __init__(self):
-        super().__init__(daemon=True, name="fpn-releaser")
-        self.cv = threading.Condition()
-        self.heap, self.seq = [], 0
-
-    def schedule(self, when: float, fn):
-        with self.cv:
-            heapq.heappush(self.heap, (when, self.seq, fn))
-            self.seq += 1
-            self.cv.notify()
-
-    def pending(self) -> int:
-        with self.cv:
-            return len(self.heap)
-
-    def run(self):
-        while True:
-            with self.cv:
-                while not self.heap:
-                    self.cv.wait()
-                when, _, fn = self.heap[0]
-                dt = when - time.time()
-                if dt > 0:
-                    self.cv.wait(timeout=dt)
-                    continue
-                heapq.heappop(self.heap)
-            try:
-                fn()
-            except Exception as e:
-                print(f"[daemon] release failed: {e}", flush=True)
-
-
-def release_time(created: float, tick: float) -> float:
-    now = time.time()
-    if tick <= 0:
-        return now
-    k = max(1, math.ceil((now - created) / tick - 1e-9))
-    return created + k * tick
-
-
-def _peak_rss_gib() -> float:
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmHWM:"):
-                    return round(int(line.split()[1]) / (1 << 20), 3)
-    except OSError:
-        pass
-    return 0.0
-
-
-def self_check(workdir: str, model_id_hex: str, model_dir: str, job: dict, blob: bytes,
-               timeout: float, profile_name: str, allow_reduced_security: bool = False) -> tuple[int, str, float]:
-    os.makedirs(workdir, mode=0o700, exist_ok=True)
-    rq_p, rp_p, pf_p = (os.path.join(workdir, fn) for fn in ("request.json", "reply.json", "reply.proof"))
-    api = job["api"]
-    am = api.get("api_meta") or {}
-    st_s = job["st_stmt"]
-    if job.get("raw_req") is not None:
-        req_doc = dict(job["raw_req"])
-    else:
-        req_doc = {
-            "tokens": api["req_tokens"],
-            "turn": int(st_s["turn"]),
-            "St_prev": st_s["St_prev"],
-            "max_tokens": am.get("max_tokens"),
-            "schema": am.get("schema"),
-        }
-    rep_doc = {
-        "tokens": api["vis_tokens"],
-        "n_reason": int(api["n_reason"]),
-        "St_new": st_s["St_new"],
-        "finish_reason": am.get("finish_reason"),
-        "tool_segments": am.get("tool_segments"),
-    }
-    with open(rq_p, "w") as f:
-        json.dump(req_doc, f)
-    with open(rp_p, "w") as f:
-        json.dump(rep_doc, f)
-    with open(pf_p, "wb") as f:
-        f.write(blob)
-
-    cmd = [
-        sys.executable, "-I", VERIFY_CLI,
-        "--model-id", model_id_hex,
-        "--request", rq_p,
-        "--reply", rp_p,
-        "--nonce", job["nonce"],
-        "--proof", pf_p,
-        "--profile", profile_name,
-        "--tokenizer", model_dir,
-    ]
-    if allow_reduced_security:
-        cmd.append("--allow-reduced-security")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-    env["CUDA_VISIBLE_DEVICES"] = ""
-    t0 = time.perf_counter()
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
-        lines = p.stdout.strip().splitlines()
-        out = lines[-1] if lines else (p.stderr.strip()[-300:] or "REJECTED: empty verifier output")
-        rc = p.returncode
-    except subprocess.TimeoutExpired:
-        rc, out = 1, "REJECTED: self-check timed out"
-    for fp in (rq_p, rp_p, pf_p):
-        try:
-            os.remove(fp)
-        except OSError:
-            pass
-    return rc, out, round(time.perf_counter() - t0, 3)
+def isolated_cpu_rust_self_check(
+    rust_bin: Path,
+    art,
+    stmt: FTC.FullInferenceStatement,
+    *,
+    expected_desc: bytes,
+    expected_circuit_root: bytes,
+    timeout: float = 120.0,
+) -> tuple[bool, str, float]:
+    """Run zero-dependency Rust `fpn-verify` in an isolated CPU-only (`CUDA_VISIBLE_DEVICES=""`) subprocess
+    against the envelope-pinned static `(expected_desc, expected_circuit_root)`."""
+    if art.desc != expected_desc or art.circuit_root != expected_circuit_root:
+        return False, "REJECTED: E_DESC_MISMATCH", 0.0
+    env_clean = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env_clean["CUDA_VISIBLE_DEVICES"] = ""
+    raw_pub = stmt.public_inputs_bytes()
+    s_dig = stmt.digest()
+    with tempfile.TemporaryDirectory(prefix="fpn_daemon_chk_") as td:
+        td_p = Path(td)
+        p_prf = td_p / "proof.fpn2"
+        p_dsc = td_p / "desc.bin"
+        p_pub = td_p / "pub.bin"
+        p_prf.write_bytes(art.container)
+        p_dsc.write_bytes(expected_desc)
+        p_pub.write_bytes(raw_pub)
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [
+                str(rust_bin), str(p_prf),
+                "--circuit-desc", str(p_dsc),
+                "--public-inputs", str(p_pub),
+                "--circuit-root", expected_circuit_root.hex(),
+                "--stmt-digest", s_dig.hex(),
+            ],
+            capture_output=True,
+            text=True,
+            env=env_clean,
+            timeout=timeout,
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        out = (proc.stdout.strip() or proc.stderr.strip()).splitlines()[-1] if (proc.stdout.strip() or proc.stderr.strip()) else "EMPTY"
+        return (proc.returncode == 0 and out == "VERIFIED"), out, round(dt_ms, 2)
 
 
 def main():
+    from transformers import AutoTokenizer
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--store", required=True)
     ap.add_argument("--spool", required=True)
-    ap.add_argument("--backend", default="cupy", choices=["cupy", "cpu"])
-    ap.add_argument("--m-c", type=int, default=210)
-    ap.add_argument("--m-g", type=int, default=105)
-    ap.add_argument("--t-pad", type=int, default=256)
-    ap.add_argument("--profile-name", default="qwen3-0.6b-sec315")
-    ap.add_argument("--vram-gb", type=float, default=11.5)
-    ap.add_argument("--poll", type=float, default=0.3)
+    ap.add_argument("--rust-bin", type=Path, default=ROOT / "core" / "target" / "release" / "fpn-verify")
+    ap.add_argument("--poll", type=float, default=0.25)
     ap.add_argument("--exit-when-idle", type=float, default=0.0)
-    ap.add_argument("--verify-timeout", type=float, default=600.0)
-    ap.add_argument("--release-tick-s", type=float, default=0.0)
-    ap.add_argument("--force-unsound-for-test", action="store_true")
-    ap.add_argument("--pad-proof-bytes", type=int, default=0)
-    ap.add_argument("--log", default=None)
+    ap.add_argument("--queries", type=int, default=128)
+    # Default B = 1: the solo prover's VRAM policy is what lets the unified P256 circuit (peak ~72 GiB on an empty
+    # 84 GB card) run next to a co-resident vLLM; lock-step widths B >= 2 need a card with that much headroom per
+    # request (true B = 8-16 batching is the v2.1 `prover-rs` deliverable).
+    ap.add_argument("--batch-size", type=int, default=1, help="Max lock-step vectorized GPU batch width B")
     args = ap.parse_args()
-    if args.force_unsound_for_test:
-        if os.environ.get("FPN_ALLOW_UNSOUND_TEST") != "1":
-            raise SystemExit("ERROR: --force-unsound-for-test requires FPN_ALLOW_UNSOUND_TEST=1")
 
-    os.environ["FPN_OOC"] = "1"
-    Z.OOC = True
-    if not os.environ.get("FPN_SPILL_DIR"):
-        os.environ["FPN_SPILL_DIR"] = os.path.abspath(os.path.join(args.spool, "spill"))
-    os.makedirs(os.environ["FPN_SPILL_DIR"], mode=0o700, exist_ok=True)
     signal.signal(signal.SIGINT, _sig)
     signal.signal(signal.SIGTERM, _sig)
 
-    B = gpu_backend() if args.backend == "cupy" else CPU
-    if B.name == "cupy":
-        import cupy as cp
-        cp.get_default_memory_pool().set_limit(size=int(args.vram_gb * (1 << 30)))
+    store_dir = Path(args.store)
+    os.chmod(store_dir, 0o700)
+    mmap_dir = store_dir / "model_commitment_mmap_v3"
+    mc_pkl = store_dir / "model_commitment_v3.pkl"
+    if (mmap_dir / "meta.json").exists():
+        model_com = SW.MmapModelCommitmentStore.open_readonly(mmap_dir)
+        mc_src = "mmap"
+    elif mc_pkl.exists():
+        os.chmod(mc_pkl, 0o600)
+        with open(mc_pkl, "rb") as f:
+            model_com = pickle.load(f)
+        mc_src = "pickle"
+    else:
+        raise FileNotFoundError(f"Missing {mmap_dir} and {mc_pkl} (start fpn_vllm_server.py first to initialize store)")
 
-    ck = MC.Checkpoint(args.model)
-    lazy_t = RZ.LazyCommitTensors(ck, MC.QWEN_PARAMS_R.TI)
-    setup_meta = json.load(open(os.path.join(args.store, "setup_meta.json")))
-    serving = json.load(open(os.path.join(args.store, "serving.json")))
-    model_id_hex = serving["model_id"]
-    rd = serving["rule"]
-    rule = S3.Rule(float(rd["temperature"]), float(rd["top_p"]), int(rd.get("beta", 32)))
+    tok = AutoTokenizer.from_pretrained(args.model)
+    token_bytes = JD.token_bytes_from_hf_tokenizer(tok)
 
-    lay = MC.Layout(lazy_t.shapes(), prm=MC.QWEN_PARAMS_R, radius=True, cfg_rows=True)
-    store = MC.Store(args.store, MC.QWEN_PARAMS_R, tag="W")
-    com = {
-        "layout": lay,
-        "store": store,
-        "pre": {k: tuple(v) if isinstance(v, list) else v for k, v in setup_meta["pre"].items()},
-        "mid": tuple(setup_meta["mid"]),
-        "vol": np.asarray(setup_meta["vol"], dtype=np.uint64),
-    }
-    assert RB.mid_to_hex(com["mid"]) == model_id_hex
-
-    prof_spec = RB.profile_spec_from_hf_config(
-        ck.config,
-        name=args.profile_name,
-        vec_pad=int(setup_meta["vec_pad"]),
-        t_pad=args.t_pad,
-        m_c=args.m_c,
-        m_g=args.m_g,
-        sys_cap=int(serving.get("sys_cap", 32)),
-        hist_cap=int(serving.get("hist_cap", args.t_pad)),
-        tool_cap=int(serving.get("tool_cap", 32)),
-        rule=rule,
+    B_gpu = FG.GpuBackend() if torch.cuda.is_available() else None
+    eng = CE.CudaEngine() if torch.cuda.is_available() else CE.HostEngine()
+    # exact native checkpoint decode (bit-identical bf16 to the server's vLLM-resident weights for bf16 checkpoints)
+    proj = UW.NativeCheckpointWeights(args.model, device="cuda" if torch.cuda.is_available() else "cpu")
+    g_m = model_com.geom
+    cap_layout = CaptureLayout.build(
+        ModelDims(
+            n_layers=g_m.n_layers, d_model=g_m.d_model,
+            n_q_heads=g_m.n_q_heads, n_kv_heads=g_m.n_kv_heads,
+            head_dim=g_m.head_dim, d_ff=int(model_com.layer_meta[0]["d_ffs"]), name=Path(args.model).name,
+        ),
+        CaptureOptions(tier=CaptureTier.FULL_NO_KV, capture_norm_outputs=False, capture_act=True),
     )
-    tok_bytes = RB.token_bytes_from_dir(args.model, int(ck.config["vocab_size"]))
-    prf = RB.build_profile(prof_spec, token_bytes=tok_bytes)
 
-    sp = Spool(args.spool)
-    owner = sp.attach_worker()
-    sp.requeue_stale()
-    rel = Releaser()
-    rel.start()
-    log_lock = threading.Lock()
-    print(f"[daemon] ready: model_id={model_id_hex[:16]}.. profile={args.profile_name} "
-          f"(M_C={args.m_c}, M_G={args.m_g}, T_pad={args.t_pad}) worker={owner}", flush=True)
+    spool = Spool(args.spool)
+    owner = spool.attach_worker()
+    spool.requeue_stale()
+    print(
+        f"[daemon-v3] attached owner={owner} | store={mc_src} | batch_max={args.batch_size} | model_id={model_com.model_id_bytes.hex()[:16]}..",
+        flush=True,
+    )
 
-    def write_log(rec: dict):
-        line = json.dumps(rec, default=str)
-        print("[daemon]", line, flush=True)
-        if args.log:
-            data = (line + "\n").encode()
-            with log_lock:
-                fd = os.open(args.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-                    os.write(fd, data)
-                finally:
-                    os.close(fd)
-
-    def finalize(pid, job, rec, action):
-        created = job.get("created", time.time())
-        rec["self_check_done_after_s"] = round(time.time() - created, 3)
-
-        def go():
-            action()
-            rec["released_after_s"] = round(time.time() - created, 3)
-            write_log(rec)
-
-        if args.release_tick_s > 0:
-            rel.schedule(release_time(created, args.release_tick_s), go)
-        else:
-            go()
-
+    MAX_DAEMON_DFA_CACHE = 2
+    dfa_cache: OrderedDict[str, tuple] = OrderedDict()
+    batch_provers: dict[tuple, BP.BatchProver] = {}
     idle_since = time.time()
-    while STOP["n"] == 0:
-        got = sp.claim_next()
-        if got is None:
-            if args.exit_when_idle and time.time() - idle_since > args.exit_when_idle:
-                break
-            time.sleep(args.poll)
-            continue
-        pid, job = got
-        idle_since = time.time()
-        rec = {
-            "proof_id": pid,
-            "profile": args.profile_name,
-            "worker": owner,
-            "queued_s": round(time.time() - job.get("created", time.time()), 3),
-            "meta": job.get("meta"),
-        }
-        if job.get("unprovable"):
-            rec["outcome"] = "trace_unavailable"
-            finalize(pid, job, rec, lambda p_=pid, r_=rec, u_=job["unprovable"]: sp.finish_failed(p_, u_, info=r_))
-            continue
-        if job.get("model_id") != model_id_hex:
-            rec["outcome"] = "wrong_model_id"
-            finalize(pid, job, rec, lambda p_=pid, r_=rec: sp.finish_failed(p_, "wrong model_id", info=r_))
-            continue
 
-        t1 = time.perf_counter()
-        Z.FORCE = bool(args.force_unsound_for_test)
-        try:
-            R_root, wit = RZ.make_wit(
-                prf, lazy_t, job["cap"], com,
-                tokens=job["full_tokens"], sys_len=int(job["sys_len"]), B=B,
-            )
-            wit["hs_wit"]["release_h"] = True
-            wit["st"] = job["st_wit"]
-            stmt = RZ.statement(prf, com, R_root, job["api"], job["st_stmt"])
-            pf, info = RZ.prove(prf, stmt, wit, B=B)
-            blob = RB.pack_bundle(
-                prof_spec, stmt, pf,
-                pad_to_bytes=args.pad_proof_bytes,
-                format="v2" if args.pad_proof_bytes > 0 else "v1",
-            )
-        except Exception as e:
-            rec.update(prove_s=round(time.perf_counter() - t1, 3), outcome="prover_refused",
-                       error=f"{type(e).__name__}: {e}"[:400])
-            finalize(pid, job, rec, lambda p_=pid, r_=rec: sp.finish_failed(p_, "prover refused", info=r_))
-            continue
-        finally:
-            Z.FORCE = False
-            gc.collect()
-            if B.name == "cupy":
-                import cupy as cp
-                cp.get_default_memory_pool().free_all_blocks()
-
-        rec.update(
-            prove_total_s=round(time.perf_counter() - t1, 3),
-            build_s=info["build_s"],
-            prove_s=info["prove_s"],
-            cells=info["cells"],
-            proof_bytes=len(blob),
-            gadget_fails=info["gadget_fails"],
-            violations=info["violations"][:4],
-            peak_rss_gib=_peak_rss_gib(),
-        )
-        wdir = sp.wpath(pid, ".chk")
-        rc, out, vt = self_check(
-            wdir, model_id_hex, args.model, job, blob, args.verify_timeout, args.profile_name,
-            allow_reduced_security=(prof_spec.get("security_tier") != "production"),
-        )
-        try:
-            os.rmdir(wdir)
-        except OSError:
-            pass
-        rec.update(self_check=out, self_check_s=vt)
-        if rc == 0 and out == "VERIFIED":
-            rec["outcome"] = "ready"
-            finalize(pid, job, rec, lambda p_=pid, b_=blob, r_=rec: sp.finish_ready(p_, b_, r_))
+    def _prepare_one_witness(job: dict) -> tuple[FTC.FullInferenceEnvelope, FTC.FullInferenceStatement, FW.FullInferenceWitness, float]:
+        t_w0 = time.perf_counter()
+        env: FTC.FullInferenceEnvelope = job["env"]
+        stmt: FTC.FullInferenceStatement = job["stmt"]
+        pre_wit = NCS.job_witness_or_none(job, model_com)
+        if pre_wit is not None:
+            return env, stmt, pre_wit, time.perf_counter() - t_w0
+        if "trace_com" in job:
+            trace_com: FTC.FullTraceCommitment = job["trace_com"]
         else:
-            rec["outcome"] = "withheld"
-            finalize(pid, job, rec, lambda p_=pid, b_=blob, r_=rec, o_=out: sp.finish_failed(
-                p_, "withheld: " + o_, blob=b_, info=r_
-            ))
-        idle_since = time.time()
+            trace_com = PSB.build_unified_trace_from_pagestore(
+                job["raw_u16_mat"], job.get("layout") or cap_layout, env, model_com, proj,
+                n_prompt=int(job["n_prompt"]),
+                gen_tokens=list(job["all_gen_tokens"]),
+                salt_seed=bytes(job["salt_seed"]),
+                root_only=False,
+                B=B_gpu,
+            )
+            if trace_com.trace_root != stmt.trace_root:
+                raise RuntimeError("reconstructed FullTraceCommitment root != stmt.trace_root")
 
-    while rel.pending():
-        time.sleep(0.1)
-    sp.detach_worker()
-    print("[daemon] stopped", flush=True)
+        cot_tokens: list[int] = list(job["cot_tokens"])
+        schema_obj = job.get("schema")
+        schema_pfx: bytes = bytes(job.get("schema_prefix_bytes", b""))
+        schema_sfx: bytes = bytes(job.get("schema_suffix_bytes", b""))
+        if schema_obj is not None:
+            q_cap = (1 << env.dfa_state_bits) - 1
+            sdfa = JD.compile_json_schema_dfa(
+                schema_obj, prefix_bytes=schema_pfx, suffix_bytes=schema_sfx, q_max=q_cap,
+            )
+            skey = (
+                f"{sdfa.n_states}:"
+                + hashlib.sha256(sdfa.trans.tobytes() + json.dumps(sorted(sdfa.accept)).encode("ascii")).hexdigest()
+                + f"|{env.dfa_tree_depth}|{env.dfa_state_bits}"
+            )
+            if skey in dfa_cache:
+                dfa_cache.move_to_end(skey)
+            else:
+                while len(dfa_cache) >= MAX_DAEMON_DFA_CACHE:
+                    dfa_cache.popitem(last=False)
+                gc.collect()
+                dtree, next_q, _, acc_after = JD.build_schema_dfa_merkle_tree(
+                    env, sdfa, token_bytes, B=B_gpu,
+                )
+                dfa_cache[skey] = (dtree, next_q, acc_after)
+            dfa_tree, dfa_next_q, dfa_acc_after = dfa_cache[skey]
+        else:
+            dfa_tree = None
+            dfa_next_q = None
+            dfa_acc_after = None
+
+        wit = FW.extract_welded_witness(
+            env, stmt, model_com, trace_com, dfa_tree,
+            cot_tokens=cot_tokens,
+            hist_tokens=list(job.get("hist_tokens", [])),
+            stop_tokens=list(job.get("stop_tokens", [])),
+            prev_st_words=job.get("prev_st_words"),
+            next_st_words=job.get("next_st_words"),
+            dfa_next_q=dfa_next_q,
+            dfa_accept_after=dfa_acc_after,
+            B=B_gpu,
+        )
+        return env, stmt, wit, time.perf_counter() - t_w0
+
+    try:
+        while STOP["n"] == 0:
+            first = spool.claim_next()
+            if first is None:
+                if args.exit_when_idle > 0 and (time.time() - idle_since) >= args.exit_when_idle:
+                    print("[daemon-v3] idle timeout reached, exiting cleanly.", flush=True)
+                    break
+                time.sleep(args.poll)
+                continue
+
+            idle_since = time.time()
+            claimed_batch = [first]
+            max_b = max(1, int(args.batch_size))
+            while len(claimed_batch) < max_b:
+                nxt = spool.claim_next()
+                if nxt is None:
+                    break
+                claimed_batch.append(nxt)
+
+            prepared_by_env: dict[tuple, list[tuple[str, FTC.FullInferenceStatement, FW.FullInferenceWitness, float]]] = {}
+            for pid, job in claimed_batch:
+                try:
+                    env, stmt, wit, t_wit = _prepare_one_witness(job)
+                    prepared_by_env.setdefault((env, int(args.queries)), []).append((pid, stmt, wit, t_wit))
+                except Exception as exc:
+                    spool.finish_failed(pid, f"{type(exc).__name__}: {exc}")
+                    print(f"[daemon-v3] FAILED witness pid={pid[:12]}..: {type(exc).__name__}: {exc}", flush=True)
+            del claimed_batch
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if hasattr(eng, "cp"):
+                eng.cp.get_default_memory_pool().free_all_blocks()
+
+            for env_key, grp_items in prepared_by_env.items():
+                env_g, q_g = env_key
+                try:
+                    if env_key not in batch_provers:
+                        batch_provers[env_key] = BP.BatchProver(
+                            env_g, engine=eng, queries=q_g, max_batch=max_b,
+                        )
+                    bprover = batch_provers[env_key]
+                    t_p0 = time.perf_counter()
+                    arts = bprover.prove_batch([(st_i, wt_i) for (_, st_i, wt_i, _) in grp_items])
+                    t_batch_prove = time.perf_counter() - t_p0
+                    amortized_prove_s = t_batch_prove / max(1, len(grp_items))
+                except Exception as exc:
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    if hasattr(eng, "cp"):
+                        eng.cp.get_default_memory_pool().free_all_blocks()
+                    for pid_f, _, _, _ in grp_items:
+                        spool.finish_failed(pid_f, f"{type(exc).__name__}: {exc}")
+                        print(f"[daemon-v3] FAILED batch pid={pid_f[:12]}..: {type(exc).__name__}: {exc}", flush=True)
+                    continue
+
+                exp_desc, exp_root = bprover.expected_desc, bprover.expected_circuit_root
+                for (pid, stmt, _wit, t_wit), art in zip(grp_items, arts):
+                    ok_chk, chk_msg, chk_ms = isolated_cpu_rust_self_check(
+                        args.rust_bin, art, stmt, expected_desc=exp_desc, expected_circuit_root=exp_root,
+                    )
+                    if not ok_chk:
+                        spool.finish_failed(pid, f"self-check failed: {chk_msg}")
+                        print(f"[daemon-v3] REJECTED self-check pid={pid[:12]}..: {chk_msg}", flush=True)
+                        continue
+                    desc_path = store_dir / f"desc_{art.circuit_root.hex()[:16]}.bin"
+                    if not desc_path.exists():
+                        desc_path.write_bytes(art.desc)
+                    spool.finish_ready(pid, art.container, {
+                        "circuit_root_hex": art.circuit_root.hex(),
+                        "stmt_digest_hex": stmt.digest().hex(),
+                        "pub_inputs_hex": stmt.public_inputs_bytes().hex(),
+                        "desc_file": str(desc_path.name),
+                        "batch_width": len(grp_items),
+                        "batch_wall_prove_s": round(t_batch_prove, 3),
+                        "witness_s": round(t_wit, 3),
+                        "prove_s": round(amortized_prove_s, 3),
+                        "self_check_ms": chk_ms,
+                        "proof_bytes": len(art.container),
+                    })
+                    print(
+                        f"[daemon-v3] VERIFIED pid={pid[:12]}.. | B={len(grp_items)} | prove_amortized={amortized_prove_s:.2f}s (wall={t_batch_prove:.2f}s) | rust_chk={chk_ms:.1f}ms",
+                        flush=True,
+                    )
+                del arts
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if hasattr(eng, "cp"):
+                    eng.cp.get_default_memory_pool().free_all_blocks()
+            del prepared_by_env
+    finally:
+        spool.detach_worker()
 
 
 if __name__ == "__main__":

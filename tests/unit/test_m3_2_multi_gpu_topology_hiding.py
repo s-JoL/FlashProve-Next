@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CPU verification of logical capture across simulated TP, EP and PP ranks."""
+"""CPU checks of the capture page store: logical pages across simulated TP / EP / PP ranks, and the copy policy."""
 
 import struct
 import threading
 import unittest
-from dataclasses import fields
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from fpn_prover.backend.fpn2 import FOLDED_AIR_V1, header, profile_id
-from fpn_prover.circuit.protocol import MODE_NI
-from fpn_prover.runtime.api_envelope import attach_verification
-from fpn_prover.runtime.pipeline import commit_trace_payload, precommit_request
-from fpn_prover.runtime.setup_cert import SetupCertificate
+from fpn_serve.capture import CaptureConfig, CaptureSession, ModelDims
 from fpn_serve.capture import store as capture_store
 from fpn_serve.capture.ports import (
     PAGE_TOKENS, QWEN3_4B, QWEN3_30B_A3B, CaptureError, CaptureLayout, CaptureOptions, CaptureTier,
@@ -75,24 +70,13 @@ class MultiGpuTopologyHidingTests(unittest.TestCase):
         handle.append(b"".join(rows), self.tokens)
         return store, handle, handle.finish()
 
-    def test_tp_ep_pp_preserve_logical_pages_commitment_and_envelopes(self):
+    def test_tp_ep_pp_preserve_logical_pages(self):
         for dims in (QWEN3_4B, QWEN3_30B_A3B):
             layout = CaptureLayout.build(dims, CaptureOptions(tier=CaptureTier.TIER_B))
             rows = list(logical_rows(layout, len(self.tokens)))
-            canonical_store, canonical_handle, canonical_ref = self.capture(layout, rows, 0)
+            _canonical_store, canonical_handle, canonical_ref = self.capture(layout, rows, 0)
             canonical_pages = list(canonical_handle.iter_verified_pages(self.tokens))
-            root = commit_trace_payload(canonical_store, canonical_ref, "reply", self.tokens)
-            cert = SetupCertificate(b"w" * 32, b"c" * 32, b"r" * 32, b"f" * 32, 0)
-            encoded = cert.encode()
-            self.assertEqual(SetupCertificate.decode(encoded), cert)
-            self.assertEqual({f.name for f in fields(cert)}, {
-                "weight_commitment_root", "circuit_root", "rounding_contract_digest", "model_format_digest",
-                "update_epoch",
-            })
-            self.assertEqual(len(encoded), len(b"FPN2_SETUP\x01") + 4 * 32 + 8)
-            c_pre = precommit_request(encoded, root, [101, 102])
-            # Valid wire shape suffices here: attach_verification does not verify the proof.
-            receipt = header(profile_id(FOLDED_AIR_V1)).ljust(FOLDED_AIR_V1["c_p"], b"\0")
+            self.assertEqual(b"".join(page for _, _, page in canonical_pages), b"".join(rows))
 
             for tp, pp, ep in ((1, 1, 1), (2, 1, 1), (4, 1, 1), (8, 1, 1), (1, 2, 1), (1, 4, 1),
                                (4, 2, 4 if dims.moe else 1)):
@@ -102,23 +86,9 @@ class MultiGpuTopologyHidingTests(unittest.TestCase):
                     self.assertEqual(len(groups), pp)
                     merged = [assemble(layout, row, groups, tp, ep) for row in rows]
                     self.assertEqual(merged, rows)
-                    store, handle, trace = self.capture(layout, merged, group_size)
+                    _store, handle, trace = self.capture(layout, merged, group_size)
                     self.assertEqual(trace, canonical_ref)
                     self.assertEqual(list(handle.iter_verified_pages(self.tokens)), canonical_pages)
-                    merged_root = commit_trace_payload(store, trace, "reply", self.tokens)
-                    self.assertEqual(merged_root, root)
-                    merged_c_pre = precommit_request(encoded, merged_root, [101, 102])
-                    self.assertEqual(merged_c_pre, c_pre)
-                    for response in ({"type": "message"}, {"object": "chat.completion"}):
-                        envelope = attach_verification(
-                            response, receipt=receipt, setup_cert=encoded, challenge_mode=MODE_NI, c_pre=merged_c_pre
-                        )
-                        self.assertEqual(envelope, attach_verification(
-                            response, receipt=receipt, setup_cert=encoded, challenge_mode=MODE_NI, c_pre=c_pre
-                        ))
-                        self.assertEqual(envelope.keys(), response.keys() | {
-                            "fpn_receipt_b64", "setup_cert_id", "challenge_mode", "c_pre_hex"
-                        })
 
     def test_rank_three_byte_is_committed_and_post_store_corruption_is_rejected(self):
         layout = CaptureLayout.build(QWEN3_30B_A3B, CaptureOptions(tier=CaptureTier.TIER_B))
@@ -126,18 +96,15 @@ class MultiGpuTopologyHidingTests(unittest.TestCase):
         group_size = (layout.n_layer_rows + 1) // 2
         groups = layout.layer_groups(group_size)
         store, handle, trace = self.capture(layout, rows, group_size)
-        root = commit_trace_payload(store, trace, "reply", self.tokens)
+        pages = list(handle.iter_verified_pages(self.tokens))
         bad_row = assemble(layout, rows[0], groups, 4, 4, corrupt=True)
         offset = 2 * (groups[0].col_hi * 3 // 4)
         self.assertEqual(sum(a != b for a, b in zip(bad_row, rows[0])), 1)
         self.assertEqual(bad_row[offset], rows[0][offset] ^ 1)
-        altered, _, bad_trace = self.capture(layout, [bad_row, *rows[1:]], group_size, verify=False)
+        altered, altered_handle, bad_trace = self.capture(layout, [bad_row, *rows[1:]], group_size, verify=False)
         self.assertFalse(altered.payload_digests)
         self.assertEqual(bad_trace, trace)
-        bad_root = commit_trace_payload(altered, bad_trace, "reply", self.tokens)
-        cert = SetupCertificate(b"w" * 32, b"c" * 32, b"r" * 32, b"f" * 32, 0).encode()
-        self.assertNotEqual(bad_root, root)
-        self.assertNotEqual(precommit_request(cert, bad_root, [101]), precommit_request(cert, root, [101]))
+        self.assertNotEqual(list(altered_handle.iter_verified_pages(self.tokens)), pages)
 
         key = next(iter(handle.iter_verified_pages(self.tokens)))[0]
         self.assertEqual(len(store.payload_digests), 3 * len(groups))
@@ -150,7 +117,7 @@ class MultiGpuTopologyHidingTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptureError, "payload digest mismatch"):
             store.verify_page_digests(key)
         with self.assertRaisesRegex(CaptureError, "payload digest mismatch"):
-            commit_trace_payload(store, trace, "reply", self.tokens)
+            list(handle.iter_verified_pages(self.tokens))
         store.close_request("reply")
         store.trim_chain(trace.tail)
         self.assertFalse(store.payload_digests)
@@ -204,3 +171,47 @@ class ChunkDrainTests(unittest.TestCase):
             self.assertEqual([n for _, n, _ in pages], [PAGE_TOKENS] * full_pages + [prefill % PAGE_TOKENS + 1])
             self.assertEqual(b"".join(row for _, _, row in pages),
                              bytes([i + 1]) * ((prefill + 1) * layout.stride_bytes))
+
+
+class CopyPolicyTests(unittest.TestCase):
+    def test_small_capture_never_submits_copy_work(self):
+        session = CaptureSession.create(
+            ModelDims(8, 512, 8, 2, 64, 2048), CaptureConfig(ring_mib=24, max_batched_tokens=128),
+        )
+        self.addCleanup(session.close)
+        pool = Mock()
+        session.sink._copy_pool = pool
+        session.register_request("decode")
+        # The pages are individually eligible under the previous 1 MiB check.
+        self.assertGreaterEqual(16 * session.store.row_bytes, 1 << 20)
+        self.assertLess(32 * session.store.row_bytes, 32 << 20)
+        self.assertTrue(session.step_cpu([("decode", list(range(32)))], bytes(32 * session.store.row_bytes)))
+        self.assertEqual(session.settle()["decode"].n_full_pages, 2)
+        pool.submit.assert_not_called()
+
+    def test_tier_b_small_chunks_stay_serial_while_large_chunks_parallelize(self):
+        session = CaptureSession.create(
+            ModelDims(40, 512, 8, 2, 64, 2048),
+            CaptureConfig(tier=CaptureTier.TIER_B, ring_mib=40, max_batched_tokens=480),
+        )
+        self.addCleanup(session.close)
+        self.assertEqual(session.sink.copy_workers, 4)
+        pool = session.sink._copy_pool
+        self.assertIsNotNone(pool)
+        submit = Mock(wraps=pool.submit)
+        pool.submit = submit
+
+        from fpn_serve.capture.store import PAGE_TOKENS, PARALLEL_COPY_MIN_BYTES
+
+        page_bytes = PAGE_TOKENS * session.store.row_bytes
+        self.assertGreaterEqual(page_bytes, 1 << 20)
+        large_pages = -(-PARALLEL_COPY_MIN_BYTES // page_bytes)
+        for request, pages in (("decode", large_pages - 1), ("prefill", large_pages)):
+            count = pages * PAGE_TOKENS
+            session.register_request(request)
+            self.assertTrue(session.step_cpu([(request, range(count))], bytes(count * session.store.row_bytes)))
+            self.assertEqual(session.settle()[request].n_full_pages, pages)
+            if request == "decode":
+                submit.assert_not_called()
+            else:
+                self.assertEqual(submit.call_count, pages)

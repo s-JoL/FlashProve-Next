@@ -1,0 +1,2642 @@
+{
+  "export_redaction_note": "Private host alias, container hostname, and local filesystem paths were redacted for public release export; no measured values were modified.",
+  "milestone": "C4",
+  "machine": "rtx6000d-host",
+  "gpu": "NVIDIA RTX 6000D",
+  "git_rev": "77502f8838213250d22644fcfc47daec947f2693",
+  "command": "FPN_GIT_REV=<sha> python benchmarks/prover/bench_c4_batch_ni_longctx_rtx6000d.py",
+  "batch_configs": [
+    {
+      "B": 1,
+      "lanes": 1
+    },
+    {
+      "B": 8,
+      "lanes": 1
+    },
+    {
+      "B": 8,
+      "lanes": 2
+    },
+    {
+      "B": 16,
+      "lanes": 1
+    },
+    {
+      "B": 16,
+      "lanes": 2
+    }
+  ],
+  "batch_prover_qwen3_0p6b": {
+    "runs": {
+      "B=1": {
+        "B": 1,
+        "wall_s": 14.487,
+        "per_req_s": 14.487,
+        "cpu_core_s": 15.458,
+        "gpu_kernel_s": 5.127,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 11.811,
+            "calls": 1,
+            "thread_cpu_s": 11.741
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 2.674,
+            "calls": 1,
+            "thread_cpu_s": 2.667
+          },
+          "dsl._materialize": {
+            "s": 2.175,
+            "calls": 2541,
+            "thread_cpu_s": 2.172
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 2.127,
+            "calls": 1,
+            "thread_cpu_s": 2.122
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 1.578,
+            "calls": 13,
+            "thread_cpu_s": 1.573
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 1.472,
+            "calls": 1,
+            "thread_cpu_s": 1.446
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 1.04,
+            "calls": 18,
+            "thread_cpu_s": 1.04
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 0.948,
+            "calls": 1,
+            "thread_cpu_s": 0.946
+          },
+          "dsl._claim_values": {
+            "s": 0.479,
+            "calls": 14,
+            "thread_cpu_s": 0.477
+          },
+          "dsl._instance_terms": {
+            "s": 0.381,
+            "calls": 13,
+            "thread_cpu_s": 0.38
+          },
+          "dsl._logup_mult": {
+            "s": 0.202,
+            "calls": 5,
+            "thread_cpu_s": 0.177
+          },
+          "dsl._degree": {
+            "s": 0.047,
+            "calls": 13,
+            "thread_cpu_s": 0.047
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 0.028,
+            "calls": 3,
+            "thread_cpu_s": 0.028
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 0.008,
+            "calls": 1,
+            "thread_cpu_s": 0.008
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 0.004,
+            "calls": 2,
+            "thread_cpu_s": 0.004
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.004,
+            "calls": 41,
+            "thread_cpu_s": 0.004
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.001,
+            "calls": 1,
+            "thread_cpu_s": 0.001
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.0,
+            "calls": 1,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "commit": {
+            "calls": 9,
+            "launches": 9,
+            "max_width": 1,
+            "wall_s": 0.2772
+          },
+          "commit_open": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.6034
+          },
+          "commit_root": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.5786
+          },
+          "encode": {
+            "calls": 1,
+            "launches": 1,
+            "max_width": 1,
+            "wall_s": 0.0071
+          },
+          "fold4": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.0021
+          },
+          "gkr_prove": {
+            "calls": 1,
+            "launches": 1,
+            "max_width": 1,
+            "wall_s": 1.4717
+          },
+          "halve": {
+            "calls": 892,
+            "launches": 892,
+            "max_width": 1,
+            "wall_s": 0.0873
+          },
+          "merkle": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.0081
+          },
+          "pair_sc": {
+            "calls": 449,
+            "launches": 449,
+            "max_width": 1,
+            "wall_s": 0.7094
+          },
+          "sumcheck": {
+            "calls": 13,
+            "launches": 13,
+            "max_width": 1,
+            "wall_s": 1.3822
+          }
+        },
+        "rss_hwm_gib": 1.686,
+        "rss_children_hwm_gib": 1.686,
+        "compile_stats": {
+          "parallel_compile_s": 0.0,
+          "parallel_compiled": 0,
+          "requests": 1
+        },
+        "tree_cpu_core_s": 16.155,
+        "peak_tree_rss_gib": 1.461,
+        "peak_vram_used_gib": 40.191,
+        "max_observed_kernel_batch_width": 1,
+        "lanes": 1,
+        "lane_width": 1,
+        "circuit_root": "1fc82038983ba38cc165bacbf9188f053b23a9d5446e313b56b70fd4d3c3d245",
+        "rust_ms": [
+          269.2
+        ],
+        "python_ms": [
+          1293.9
+        ],
+        "wasm_ms": [
+          468.7
+        ],
+        "verified": 1,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit": {
+            "n": 7,
+            "host_gap_s": 4.706,
+            "exec_s": 0.229
+          },
+          "sumcheck": {
+            "n": 13,
+            "host_gap_s": 2.651,
+            "exec_s": 1.383
+          },
+          "pair_sc": {
+            "n": 59,
+            "host_gap_s": 1.173,
+            "exec_s": 0.133
+          },
+          "gkr_prove": {
+            "n": 1,
+            "host_gap_s": 1.126,
+            "exec_s": 1.472
+          },
+          "commit_root": {
+            "n": 11,
+            "host_gap_s": 0.154,
+            "exec_s": 0.595
+          },
+          "halve": {
+            "n": 58,
+            "host_gap_s": 0.118,
+            "exec_s": 0.011
+          },
+          "commit_open": {
+            "n": 11,
+            "host_gap_s": 0.048,
+            "exec_s": 0.617
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.002
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.009
+          },
+          "encode": {
+            "n": 1,
+            "host_gap_s": 0.0,
+            "exec_s": 0.008
+          }
+        },
+        "host_gap_tail_s": 0.052
+      },
+      "B=8": {
+        "B": 8,
+        "wall_s": 110.883,
+        "per_req_s": 13.86,
+        "cpu_core_s": 119.092,
+        "gpu_kernel_s": 46.711,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 777.745,
+            "calls": 8,
+            "thread_cpu_s": 101.244
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 172.188,
+            "calls": 8,
+            "thread_cpu_s": 22.315
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 93.897,
+            "calls": 144,
+            "thread_cpu_s": 10.116
+          },
+          "dsl._instance_terms": {
+            "s": 82.142,
+            "calls": 104,
+            "thread_cpu_s": 12.576
+          },
+          "dsl._degree": {
+            "s": 9.719,
+            "calls": 104,
+            "thread_cpu_s": 1.064
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 8.41,
+            "calls": 24,
+            "thread_cpu_s": 1.962
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 1.247,
+            "calls": 8,
+            "thread_cpu_s": 0.187
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 1.061,
+            "calls": 16,
+            "thread_cpu_s": 0.026
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.166,
+            "calls": 328,
+            "thread_cpu_s": 0.099
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.021,
+            "calls": 8,
+            "thread_cpu_s": 0.005
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.016,
+            "calls": 8,
+            "thread_cpu_s": 0.016
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._materialize": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_values": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._logup_mult": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 112,
+            "launches": 14,
+            "max_width": 8,
+            "wall_s": 6.6693
+          },
+          "commit": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 0.0031
+          },
+          "commit_open": {
+            "calls": 160,
+            "launches": 52,
+            "max_width": 8,
+            "wall_s": 7.307
+          },
+          "commit_root": {
+            "calls": 152,
+            "launches": 35,
+            "max_width": 8,
+            "wall_s": 6.7487
+          },
+          "encode": {
+            "calls": 32,
+            "launches": 4,
+            "max_width": 8,
+            "wall_s": 0.1205
+          },
+          "fold4": {
+            "calls": 88,
+            "launches": 11,
+            "max_width": 8,
+            "wall_s": 0.0317
+          },
+          "gkr_fused": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 7.146
+          },
+          "halve": {
+            "calls": 6864,
+            "launches": 858,
+            "max_width": 8,
+            "wall_s": 1.024
+          },
+          "merkle": {
+            "calls": 88,
+            "launches": 11,
+            "max_width": 8,
+            "wall_s": 0.0706
+          },
+          "pair_sc": {
+            "calls": 3592,
+            "launches": 459,
+            "max_width": 8,
+            "wall_s": 3.1977
+          },
+          "pcs_weight": {
+            "calls": 272,
+            "launches": 34,
+            "max_width": 8,
+            "wall_s": 3.2632
+          },
+          "release_shared": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 0.0699
+          },
+          "sumcheck_mat": {
+            "calls": 104,
+            "launches": 13,
+            "max_width": 8,
+            "wall_s": 11.0597
+          }
+        },
+        "rss_hwm_gib": 5.547,
+        "rss_children_hwm_gib": 5.547,
+        "compile_stats": {
+          "parallel_compile_s": 12.931,
+          "parallel_compiled": 8,
+          "requests": 8
+        },
+        "tree_cpu_core_s": 180.643,
+        "peak_tree_rss_gib": 7.307,
+        "peak_vram_used_gib": 62.398,
+        "max_observed_kernel_batch_width": 8,
+        "lanes": 1,
+        "lane_width": 8,
+        "circuit_root": "1fc82038983ba38cc165bacbf9188f053b23a9d5446e313b56b70fd4d3c3d245",
+        "rust_ms": [
+          271.3,
+          269.7,
+          267.3,
+          269.6,
+          278.0,
+          266.9,
+          270.7,
+          271.6
+        ],
+        "python_ms": [
+          1707.7,
+          1680.2,
+          1680.8,
+          1662.5,
+          1682.4,
+          1674.8,
+          1679.6,
+          1685.7
+        ],
+        "wasm_ms": [
+          472.6,
+          469.1,
+          476.0,
+          479.5,
+          471.7,
+          477.7,
+          471.2,
+          467.2
+        ],
+        "verified": 8,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit_root": {
+            "n": 19,
+            "host_gap_s": 39.147,
+            "exec_s": 7.016
+          },
+          "sumcheck_mat": {
+            "n": 13,
+            "host_gap_s": 13.144,
+            "exec_s": 11.142
+          },
+          "pair_sc": {
+            "n": 93,
+            "host_gap_s": 3.415,
+            "exec_s": 2.42
+          },
+          "pcs_weight": {
+            "n": 34,
+            "host_gap_s": 1.47,
+            "exec_s": 3.519
+          },
+          "halve": {
+            "n": 63,
+            "host_gap_s": 1.416,
+            "exec_s": 0.83
+          },
+          "commit_open": {
+            "n": 23,
+            "host_gap_s": 0.901,
+            "exec_s": 8.018
+          },
+          "encode": {
+            "n": 4,
+            "host_gap_s": 0.888,
+            "exec_s": 0.125
+          },
+          "gkr_fused": {
+            "n": 1,
+            "host_gap_s": 0.826,
+            "exec_s": 7.175
+          },
+          "release_shared": {
+            "n": 3,
+            "host_gap_s": 0.628,
+            "exec_s": 0.455
+          },
+          "claim_values": {
+            "n": 37,
+            "host_gap_s": 0.017,
+            "exec_s": 20.328
+          },
+          "commit": {
+            "n": 1,
+            "host_gap_s": 0.002,
+            "exec_s": 0.004
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.001,
+            "exec_s": 0.039
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.085
+          }
+        },
+        "host_gap_tail_s": 0.696,
+        "speedup_vs_B1_wall": 1.05,
+        "speedup_vs_B1_gpu_exec": 0.88
+      },
+      "B=8,lanes=2": {
+        "B": 8,
+        "lanes": 2,
+        "lane_width": 4,
+        "mps": true,
+        "wall_s": 100.664,
+        "per_req_s": 12.583,
+        "tree_cpu_core_s": 212.158,
+        "gpu_kernel_s": 131.893,
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 112,
+            "launches": 28,
+            "max_width": 4,
+            "wall_s": 10.5681
+          },
+          "commit": {
+            "calls": 8,
+            "launches": 2,
+            "max_width": 4,
+            "wall_s": 0.0054
+          },
+          "commit_open": {
+            "calls": 152,
+            "launches": 140,
+            "max_width": 4,
+            "wall_s": 15.2771
+          },
+          "commit_root": {
+            "calls": 152,
+            "launches": 140,
+            "max_width": 4,
+            "wall_s": 13.4358
+          },
+          "encode": {
+            "calls": 32,
+            "launches": 20,
+            "max_width": 4,
+            "wall_s": 0.1307
+          },
+          "fold4": {
+            "calls": 88,
+            "launches": 30,
+            "max_width": 4,
+            "wall_s": 0.0375
+          },
+          "gkr_fused": {
+            "calls": 8,
+            "launches": 2,
+            "max_width": 4,
+            "wall_s": 22.5878
+          },
+          "halve": {
+            "calls": 5920,
+            "launches": 1496,
+            "max_width": 4,
+            "wall_s": 1.0912
+          },
+          "merkle": {
+            "calls": 88,
+            "launches": 30,
+            "max_width": 4,
+            "wall_s": 0.1018
+          },
+          "pair_sc": {
+            "calls": 3592,
+            "launches": 1130,
+            "max_width": 4,
+            "wall_s": 7.0351
+          },
+          "pcs_weight": {
+            "calls": 744,
+            "launches": 186,
+            "max_width": 4,
+            "wall_s": 35.4925
+          },
+          "release_shared": {
+            "calls": 8,
+            "launches": 2,
+            "max_width": 4,
+            "wall_s": 0.0006
+          },
+          "sumcheck_mat": {
+            "calls": 104,
+            "launches": 26,
+            "max_width": 4,
+            "wall_s": 26.1293
+          }
+        },
+        "lane_wall_s": [
+          100.13,
+          100.009
+        ],
+        "lane_compile": [
+          {
+            "parallel_compile_s": 9.208,
+            "parallel_compiled": 4,
+            "requests": 4
+          },
+          {
+            "parallel_compile_s": 9.089,
+            "parallel_compiled": 4,
+            "requests": 4
+          }
+        ],
+        "peak_tree_rss_gib": 9.394,
+        "peak_vram_used_gib": 80.419,
+        "max_observed_kernel_batch_width": 4,
+        "circuit_root": "1fc82038983ba38cc165bacbf9188f053b23a9d5446e313b56b70fd4d3c3d245",
+        "rust_ms": [
+          272.7,
+          265.9,
+          331.6,
+          271.7,
+          261.6,
+          251.3,
+          265.8,
+          205.7
+        ],
+        "python_ms": [
+          1681.2,
+          1691.5,
+          1678.2,
+          1670.4,
+          1667.8,
+          1674.1,
+          1676.1,
+          1678.2
+        ],
+        "wasm_ms": [
+          437.5,
+          463.6,
+          464.4,
+          468.6,
+          468.3,
+          463.2,
+          467.5,
+          395.9
+        ],
+        "verified": 8,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "speedup_vs_B1_wall": 1.15,
+        "speedup_vs_B1_gpu_exec": 0.31
+      },
+      "B=16": {
+        "B": 16,
+        "wall_s": 209.688,
+        "per_req_s": 13.105,
+        "cpu_core_s": 235.941,
+        "gpu_kernel_s": 85.001,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 2917.141,
+            "calls": 16,
+            "thread_cpu_s": 191.707
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 674.51,
+            "calls": 16,
+            "thread_cpu_s": 43.398
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 371.852,
+            "calls": 288,
+            "thread_cpu_s": 20.571
+          },
+          "dsl._instance_terms": {
+            "s": 311.793,
+            "calls": 208,
+            "thread_cpu_s": 25.928
+          },
+          "dsl._degree": {
+            "s": 25.876,
+            "calls": 208,
+            "thread_cpu_s": 2.167
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 11.276,
+            "calls": 48,
+            "thread_cpu_s": 1.299
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 5.677,
+            "calls": 32,
+            "thread_cpu_s": 0.046
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 3.026,
+            "calls": 16,
+            "thread_cpu_s": 0.376
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.347,
+            "calls": 656,
+            "thread_cpu_s": 0.199
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.114,
+            "calls": 16,
+            "thread_cpu_s": 0.011
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.032,
+            "calls": 16,
+            "thread_cpu_s": 0.032
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._materialize": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_values": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._logup_mult": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 224,
+            "launches": 14,
+            "max_width": 16,
+            "wall_s": 10.2436
+          },
+          "commit": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 0.0042
+          },
+          "commit_open": {
+            "calls": 320,
+            "launches": 264,
+            "max_width": 16,
+            "wall_s": 15.0467
+          },
+          "commit_root": {
+            "calls": 304,
+            "launches": 87,
+            "max_width": 16,
+            "wall_s": 13.4497
+          },
+          "encode": {
+            "calls": 64,
+            "launches": 6,
+            "max_width": 16,
+            "wall_s": 0.2373
+          },
+          "fold4": {
+            "calls": 176,
+            "launches": 14,
+            "max_width": 16,
+            "wall_s": 0.0553
+          },
+          "gkr_fused": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 15.9849
+          },
+          "halve": {
+            "calls": 13280,
+            "launches": 830,
+            "max_width": 16,
+            "wall_s": 1.2884
+          },
+          "merkle": {
+            "calls": 176,
+            "launches": 12,
+            "max_width": 16,
+            "wall_s": 0.1318
+          },
+          "pair_sc": {
+            "calls": 7184,
+            "launches": 507,
+            "max_width": 16,
+            "wall_s": 5.5791
+          },
+          "pcs_weight": {
+            "calls": 768,
+            "launches": 48,
+            "max_width": 16,
+            "wall_s": 5.9659
+          },
+          "release_shared": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 0.0717
+          },
+          "sumcheck_mat": {
+            "calls": 208,
+            "launches": 13,
+            "max_width": 16,
+            "wall_s": 16.9427
+          }
+        },
+        "rss_hwm_gib": 9.879,
+        "rss_children_hwm_gib": 9.879,
+        "compile_stats": {
+          "parallel_compile_s": 25.127,
+          "parallel_compiled": 16,
+          "requests": 16
+        },
+        "tree_cpu_core_s": 376.403,
+        "peak_tree_rss_gib": 12.789,
+        "peak_vram_used_gib": 74.129,
+        "max_observed_kernel_batch_width": 16,
+        "lanes": 1,
+        "lane_width": 16,
+        "circuit_root": "1fc82038983ba38cc165bacbf9188f053b23a9d5446e313b56b70fd4d3c3d245",
+        "rust_ms": [
+          272.9,
+          270.3,
+          274.3,
+          268.3,
+          209.9,
+          286.2,
+          270.7,
+          207.3,
+          270.9,
+          211.8,
+          273.9,
+          273.1,
+          333.4,
+          271.4,
+          270.1,
+          272.8
+        ],
+        "python_ms": [
+          1680.3,
+          1676.1,
+          1680.8,
+          1681.4,
+          1673.1,
+          1677.4,
+          1680.4,
+          1674.1,
+          1681.5,
+          1673.8,
+          1677.6,
+          1861.4,
+          1697.0,
+          1700.7,
+          1675.5,
+          1676.2
+        ],
+        "wasm_ms": [
+          470.9,
+          470.5,
+          473.8,
+          472.3,
+          463.5,
+          467.7,
+          469.7,
+          397.9,
+          464.4,
+          468.8,
+          474.2,
+          469.3,
+          480.6,
+          480.3,
+          465.0,
+          468.9
+        ],
+        "verified": 16,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit_root": {
+            "n": 21,
+            "host_gap_s": 74.334,
+            "exec_s": 15.041
+          },
+          "sumcheck_mat": {
+            "n": 13,
+            "host_gap_s": 24.214,
+            "exec_s": 17.148
+          },
+          "pair_sc": {
+            "n": 115,
+            "host_gap_s": 5.447,
+            "exec_s": 6.786
+          },
+          "pcs_weight": {
+            "n": 48,
+            "host_gap_s": 3.119,
+            "exec_s": 6.71
+          },
+          "commit_open": {
+            "n": 20,
+            "host_gap_s": 2.196,
+            "exec_s": 15.15
+          },
+          "halve": {
+            "n": 68,
+            "host_gap_s": 1.864,
+            "exec_s": 2.391
+          },
+          "encode": {
+            "n": 4,
+            "host_gap_s": 1.736,
+            "exec_s": 0.248
+          },
+          "gkr_fused": {
+            "n": 1,
+            "host_gap_s": 1.647,
+            "exec_s": 16.019
+          },
+          "release_shared": {
+            "n": 7,
+            "host_gap_s": 0.272,
+            "exec_s": 1.438
+          },
+          "claim_values": {
+            "n": 86,
+            "host_gap_s": 0.017,
+            "exec_s": 83.619
+          },
+          "commit": {
+            "n": 1,
+            "host_gap_s": 0.004,
+            "exec_s": 0.006
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.001,
+            "exec_s": 0.077
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.158
+          }
+        },
+        "host_gap_tail_s": 2.256,
+        "speedup_vs_B1_wall": 1.11,
+        "speedup_vs_B1_gpu_exec": 0.97
+      },
+      "B=16,lanes=2": {
+        "B": 16,
+        "lanes": 2,
+        "lane_width": 8,
+        "mps": true,
+        "wall_s": 192.739,
+        "per_req_s": 12.046,
+        "tree_cpu_core_s": 423.483,
+        "gpu_kernel_s": 245.524,
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 224,
+            "launches": 28,
+            "max_width": 8,
+            "wall_s": 14.319
+          },
+          "commit": {
+            "calls": 16,
+            "launches": 2,
+            "max_width": 8,
+            "wall_s": 0.0065
+          },
+          "commit_open": {
+            "calls": 320,
+            "launches": 292,
+            "max_width": 8,
+            "wall_s": 29.5741
+          },
+          "commit_root": {
+            "calls": 304,
+            "launches": 276,
+            "max_width": 8,
+            "wall_s": 30.1678
+          },
+          "encode": {
+            "calls": 64,
+            "launches": 36,
+            "max_width": 8,
+            "wall_s": 0.2474
+          },
+          "fold4": {
+            "calls": 176,
+            "launches": 42,
+            "max_width": 8,
+            "wall_s": 0.0619
+          },
+          "gkr_fused": {
+            "calls": 16,
+            "launches": 2,
+            "max_width": 8,
+            "wall_s": 46.1095
+          },
+          "halve": {
+            "calls": 11840,
+            "launches": 1528,
+            "max_width": 8,
+            "wall_s": 1.5384
+          },
+          "merkle": {
+            "calls": 176,
+            "launches": 40,
+            "max_width": 8,
+            "wall_s": 0.1524
+          },
+          "pair_sc": {
+            "calls": 7184,
+            "launches": 1496,
+            "max_width": 8,
+            "wall_s": 11.927
+          },
+          "pcs_weight": {
+            "calls": 1488,
+            "launches": 186,
+            "max_width": 8,
+            "wall_s": 61.404
+          },
+          "release_shared": {
+            "calls": 16,
+            "launches": 2,
+            "max_width": 8,
+            "wall_s": 0.0006
+          },
+          "sumcheck_mat": {
+            "calls": 208,
+            "launches": 26,
+            "max_width": 8,
+            "wall_s": 50.015
+          }
+        },
+        "lane_wall_s": [
+          191.727,
+          191.493
+        ],
+        "lane_compile": [
+          {
+            "parallel_compile_s": 16.687,
+            "parallel_compiled": 8,
+            "requests": 8
+          },
+          {
+            "parallel_compile_s": 16.362,
+            "parallel_compiled": 8,
+            "requests": 8
+          }
+        ],
+        "peak_tree_rss_gib": 13.504,
+        "peak_vram_used_gib": 80.515,
+        "max_observed_kernel_batch_width": 8,
+        "circuit_root": "1fc82038983ba38cc165bacbf9188f053b23a9d5446e313b56b70fd4d3c3d245",
+        "rust_ms": [
+          268.5,
+          267.3,
+          207.3,
+          267.1,
+          269.6,
+          270.5,
+          270.9,
+          270.7,
+          271.1,
+          268.2,
+          269.9,
+          268.4,
+          207.4,
+          271.3,
+          265.7,
+          268.0
+        ],
+        "python_ms": [
+          1683.0,
+          1677.8,
+          1673.9,
+          1667.1,
+          1681.8,
+          1676.6,
+          1669.5,
+          1679.8,
+          1670.2,
+          1675.1,
+          1686.5,
+          1669.2,
+          1676.2,
+          1679.4,
+          1673.0,
+          1677.5
+        ],
+        "wasm_ms": [
+          446.5,
+          468.0,
+          470.8,
+          466.0,
+          467.2,
+          455.5,
+          457.1,
+          399.8,
+          467.3,
+          465.8,
+          471.9,
+          467.1,
+          467.9,
+          422.5,
+          470.9,
+          464.6
+        ],
+        "verified": 16,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "speedup_vs_B1_wall": 1.2,
+        "speedup_vs_B1_gpu_exec": 0.33
+      }
+    },
+    "profile_distribution_B1": {
+      "stages": {
+        "prove_relation2_multiphase(total)": {
+          "s": 11.811,
+          "calls": 1,
+          "thread_cpu_s": 11.741
+        },
+        "compile_circuit(witness-fill)": {
+          "s": 2.674,
+          "calls": 1,
+          "thread_cpu_s": 2.667
+        },
+        "dsl._materialize": {
+          "s": 2.175,
+          "calls": 2541,
+          "thread_cpu_s": 2.172
+        },
+        "multi_pcs.prove_multi_open": {
+          "s": 2.127,
+          "calls": 1,
+          "thread_cpu_s": 2.122
+        },
+        "folded_engine._sumcheck_prove_fpn2": {
+          "s": 1.578,
+          "calls": 13,
+          "thread_cpu_s": 1.573
+        },
+        "folded_engine._prove_gkr_on_packed_leaves": {
+          "s": 1.472,
+          "calls": 1,
+          "thread_cpu_s": 1.446
+        },
+        "folded_engine._commit_packed_group": {
+          "s": 1.04,
+          "calls": 18,
+          "thread_cpu_s": 1.04
+        },
+        "folded_engine._build_gkr_leaves_direct": {
+          "s": 0.948,
+          "calls": 1,
+          "thread_cpu_s": 0.946
+        },
+        "dsl._claim_values": {
+          "s": 0.479,
+          "calls": 14,
+          "thread_cpu_s": 0.477
+        },
+        "dsl._instance_terms": {
+          "s": 0.381,
+          "calls": 13,
+          "thread_cpu_s": 0.38
+        },
+        "dsl._logup_mult": {
+          "s": 0.202,
+          "calls": 5,
+          "thread_cpu_s": 0.177
+        },
+        "dsl._degree": {
+          "s": 0.047,
+          "calls": 13,
+          "thread_cpu_s": 0.047
+        },
+        "folded_engine.pack_phase_adaptive": {
+          "s": 0.028,
+          "calls": 3,
+          "thread_cpu_s": 0.028
+        },
+        "folded_engine.plan_unified_gkr_batches": {
+          "s": 0.008,
+          "calls": 1,
+          "thread_cpu_s": 0.008
+        },
+        "folded_engine._eval_vec_claim_prover": {
+          "s": 0.004,
+          "calls": 2,
+          "thread_cpu_s": 0.004
+        },
+        "folded_engine._claim_weight_table": {
+          "s": 0.004,
+          "calls": 41,
+          "thread_cpu_s": 0.004
+        },
+        "folded_engine.choose_group_nbits": {
+          "s": 0.001,
+          "calls": 1,
+          "thread_cpu_s": 0.001
+        },
+        "multi_gkr.sample_gkr_masks": {
+          "s": 0.0,
+          "calls": 1,
+          "thread_cpu_s": 0.0
+        },
+        "dsl._claim_value_prover": {
+          "s": 0.0,
+          "calls": 0,
+          "thread_cpu_s": 0.0
+        }
+      },
+      "host_gap_before_op_s": {
+        "commit": {
+          "n": 7,
+          "host_gap_s": 4.706,
+          "exec_s": 0.229
+        },
+        "sumcheck": {
+          "n": 13,
+          "host_gap_s": 2.651,
+          "exec_s": 1.383
+        },
+        "pair_sc": {
+          "n": 59,
+          "host_gap_s": 1.173,
+          "exec_s": 0.133
+        },
+        "gkr_prove": {
+          "n": 1,
+          "host_gap_s": 1.126,
+          "exec_s": 1.472
+        },
+        "commit_root": {
+          "n": 11,
+          "host_gap_s": 0.154,
+          "exec_s": 0.595
+        },
+        "halve": {
+          "n": 58,
+          "host_gap_s": 0.118,
+          "exec_s": 0.011
+        },
+        "commit_open": {
+          "n": 11,
+          "host_gap_s": 0.048,
+          "exec_s": 0.617
+        },
+        "fold4": {
+          "n": 11,
+          "host_gap_s": 0.0,
+          "exec_s": 0.002
+        },
+        "merkle": {
+          "n": 11,
+          "host_gap_s": 0.0,
+          "exec_s": 0.009
+        },
+        "encode": {
+          "n": 1,
+          "host_gap_s": 0.0,
+          "exec_s": 0.008
+        }
+      }
+    },
+    "best_B8": {
+      "config": {
+        "lanes": 2,
+        "lane_width": 4
+      },
+      "per_req_s": 12.583,
+      "speedup_vs_B1_wall": 1.15,
+      "speedup_vs_B1_gpu_exec": 0.31
+    },
+    "best_B16": {
+      "config": {
+        "lanes": 2,
+        "lane_width": 8
+      },
+      "per_req_s": 12.046,
+      "speedup_vs_B1_wall": 1.2,
+      "speedup_vs_B1_gpu_exec": 0.33
+    },
+    "peak_tree_rss_gib": 13.504
+  },
+  "summary": {
+    "full_100pct_request_proving": true,
+    "qwen3_0p6b_best_B8": {
+      "config": {
+        "lanes": 2,
+        "lane_width": 4
+      },
+      "per_req_s": 12.583,
+      "speedup_vs_B1_wall": 1.15,
+      "speedup_vs_B1_gpu_exec": 0.31
+    },
+    "qwen3_0p6b_best_B16": {
+      "config": {
+        "lanes": 2,
+        "lane_width": 8
+      },
+      "per_req_s": 12.046,
+      "speedup_vs_B1_wall": 1.2,
+      "speedup_vs_B1_gpu_exec": 0.33
+    },
+    "qwen3_4b_best_B8": {
+      "config": {
+        "lanes": 1,
+        "lane_width": 8
+      },
+      "per_req_s": 19.36,
+      "speedup_vs_B1_wall": 1.02,
+      "speedup_vs_B1_gpu_exec": 0.81
+    },
+    "qwen3_4b_best_B16": {
+      "config": {
+        "lanes": 1,
+        "lane_width": 16
+      },
+      "per_req_s": 19.139,
+      "speedup_vs_B1_wall": 1.03,
+      "speedup_vs_B1_gpu_exec": 0.83
+    },
+    "peak_tree_rss_gib": 24.116,
+    "ni_zero_retention_verified": true,
+    "hash_grade_40_verified": true,
+    "hash_grade_40_qwen3_4b_t256_verified": true,
+    "long_context_4k_verified_and_eviction_rejected": true,
+    "long_context_16k_32k": "deferred to a later release by the 2026-12-02 scope decision (not proven here)",
+    "acceptance_multi_fold_wall_speedup_met": false,
+    "acceptance_peak_rss_below_50gib": true
+  },
+  "live_ni_zero_retention_b8": {
+    "n_requests": 8,
+    "second_handshake_calls": 0,
+    "sampling_profile": {
+      "m_attn": 8,
+      "m_mlp": 8,
+      "m_gen": 8
+    },
+    "online_latency_s": [
+      2.6096912901848555,
+      4.874239958822727,
+      3.7297666762024164,
+      7.217618588358164,
+      6.024692976847291,
+      8.426349902525544,
+      9.480153686366975,
+      10.685670833103359
+    ],
+    "online_token_per_s": 5.9843268443562945,
+    "stock_r32_token_per_s": 574.34,
+    "online_throughput_retention": 0.010419484703061416,
+    "forged_nonce_rejected": true,
+    "awaiting_challenge_files_retained": 0,
+    "max_compact_ni_job_mib": 1.759,
+    "ni_residency": {
+      "max_compact_job_mib": 1.759,
+      "max_pagestore_bytes_after_release": 410477568,
+      "max_open_requests_after_release": 7,
+      "pages_trimmed": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "trace_commit_s": [
+        1.9862,
+        3.0651,
+        4.2504,
+        5.1317,
+        6.3717,
+        7.4389,
+        8.3747,
+        9.563
+      ],
+      "extract_then_release_s": [
+        0.0607,
+        0.0612,
+        0.0595,
+        0.0592,
+        0.0618,
+        0.0663,
+        0.059,
+        0.0404
+      ]
+    },
+    "max_online_receipt_bytes": 704,
+    "server_peak_rss_gib": 23.773,
+    "daemon_mmap_peak_rss_gib": 8.964,
+    "daemon_batch_width": 8,
+    "daemon_batch_wall_prove_s": 151.844,
+    "daemon_amortized_prove_s_per_req": 18.981,
+    "rust_verify_ms": [
+      294.15,
+      287.93,
+      287.22,
+      223.37,
+      286.6,
+      285.18,
+      291.42,
+      289.23
+    ]
+  },
+  "sampling_budgets": {
+    "ext_hash_40_miss": {
+      "1/2": "1/4398046511104",
+      "1/4": "109418989131512359209/19342813113834066795298816",
+      "1/10": "11972515182562019788602740026717047105681/1000000000000000000000000000000000000000000",
+      "1/36": "70934557307860443711736098025989133248003781773149967193603515625/231582123678838102672736490567111386503858361810075859110326173696"
+    },
+    "ni_grind_40_miss": {
+      "1/2": "1/2199023255552",
+      "1/4": "1",
+      "1/10": "1",
+      "1/36": "1"
+    },
+    "ni_grind_40_q_grind": 18446744073709551616,
+    "ni_grind_40_min_draws": 105
+  },
+  "hash_grade_40_proof": {
+    "m_attn": 84,
+    "m_mlp": 84,
+    "m_gen": 42,
+    "queries": 128,
+    "escape_bound_at_sigma_0p5": 2.273737296533407e-13,
+    "prove_s": 18.51,
+    "proof_bytes": 8388608,
+    "rust_verify_ms": 300.97,
+    "wasm_verify_ms": 517.86,
+    "python_verify_ms": 1767.93
+  },
+  "long_context_4k_to_32k": {
+    "profiles_validated": {
+      "4k": {
+        "t_pad": 4096,
+        "m_emb": 4096,
+        "trace_tree_depth": 26
+      },
+      "16k": {
+        "t_pad": 16384,
+        "m_emb": 16384,
+        "trace_tree_depth": 28
+      },
+      "32k": {
+        "t_pad": 32768,
+        "m_emb": 32768,
+        "trace_tree_depth": 29
+      }
+    },
+    "real_4k_needle_run": {
+      "n_prompt_tokens": 4090,
+      "trace_commit_s": 43.839,
+      "prove_s": 37.396,
+      "proof_bytes": 8388608,
+      "rust_verify_ms": 283.67,
+      "wasm_verify_ms": 461.57,
+      "python_verify_ms": 1837.01,
+      "kv_eviction_50pct_rejected_tri_verifier": true
+    }
+  },
+  "hash_grade_40_proof_qwen3_4b_t256": {
+    "model": "Qwen3-4B",
+    "t_pad": 256,
+    "challenge_mode": 0,
+    "m_attn": 84,
+    "m_mlp": 84,
+    "m_gen": 42,
+    "queries": 128,
+    "n_prompt_tokens": 21,
+    "n_gen_tokens": 12,
+    "escape_bound_at_sigma_0p5": 2.273737296533407e-13,
+    "prove_s": 42.426,
+    "proof_bytes": 8388608,
+    "circuit_root": "63ce2a27b0ce0a97e1b83c68943eddffa1bd722cb11e66689f3bacce162c3beb",
+    "rust_verify_ms": 295.95,
+    "wasm_verify_ms": 501.98,
+    "python_verify_ms": 1827.32
+  },
+  "batch_prover_qwen3_4b": {
+    "runs": {
+      "B=1": {
+        "B": 1,
+        "wall_s": 19.671,
+        "per_req_s": 19.671,
+        "cpu_core_s": 21.089,
+        "gpu_kernel_s": 7.78,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 16.108,
+            "calls": 1,
+            "thread_cpu_s": 16.023
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 3.561,
+            "calls": 1,
+            "thread_cpu_s": 3.539
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 3.401,
+            "calls": 1,
+            "thread_cpu_s": 3.39
+          },
+          "dsl._materialize": {
+            "s": 2.396,
+            "calls": 2542,
+            "thread_cpu_s": 2.387
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 2.09,
+            "calls": 31,
+            "thread_cpu_s": 2.07
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 1.866,
+            "calls": 1,
+            "thread_cpu_s": 1.835
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 1.7,
+            "calls": 14,
+            "thread_cpu_s": 1.697
+          },
+          "dsl._claim_values": {
+            "s": 1.043,
+            "calls": 15,
+            "thread_cpu_s": 1.041
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 1.001,
+            "calls": 1,
+            "thread_cpu_s": 0.998
+          },
+          "dsl._instance_terms": {
+            "s": 0.367,
+            "calls": 14,
+            "thread_cpu_s": 0.367
+          },
+          "dsl._logup_mult": {
+            "s": 0.189,
+            "calls": 5,
+            "thread_cpu_s": 0.189
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 0.11,
+            "calls": 1,
+            "thread_cpu_s": 0.11
+          },
+          "dsl._degree": {
+            "s": 0.046,
+            "calls": 14,
+            "thread_cpu_s": 0.046
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 0.037,
+            "calls": 3,
+            "thread_cpu_s": 0.037
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 0.004,
+            "calls": 2,
+            "thread_cpu_s": 0.004
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.003,
+            "calls": 43,
+            "thread_cpu_s": 0.003
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.001,
+            "calls": 1,
+            "thread_cpu_s": 0.001
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.0,
+            "calls": 1,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "commit": {
+            "calls": 8,
+            "launches": 8,
+            "max_width": 1,
+            "wall_s": 0.2641
+          },
+          "commit_open": {
+            "calls": 25,
+            "launches": 25,
+            "max_width": 1,
+            "wall_s": 1.344
+          },
+          "commit_root": {
+            "calls": 25,
+            "launches": 25,
+            "max_width": 1,
+            "wall_s": 1.298
+          },
+          "encode": {
+            "calls": 1,
+            "launches": 1,
+            "max_width": 1,
+            "wall_s": 0.0071
+          },
+          "fold4": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.0019
+          },
+          "gkr_prove": {
+            "calls": 1,
+            "launches": 1,
+            "max_width": 1,
+            "wall_s": 1.8658
+          },
+          "halve": {
+            "calls": 1520,
+            "launches": 1520,
+            "max_width": 1,
+            "wall_s": 0.1277
+          },
+          "merkle": {
+            "calls": 11,
+            "launches": 11,
+            "max_width": 1,
+            "wall_s": 0.0078
+          },
+          "pair_sc": {
+            "calls": 763,
+            "launches": 763,
+            "max_width": 1,
+            "wall_s": 1.1936
+          },
+          "sumcheck": {
+            "calls": 14,
+            "launches": 14,
+            "max_width": 1,
+            "wall_s": 1.6705
+          }
+        },
+        "rss_hwm_gib": 2.333,
+        "rss_children_hwm_gib": 2.333,
+        "compile_stats": {
+          "parallel_compile_s": 0.0,
+          "parallel_compiled": 0,
+          "requests": 1
+        },
+        "tree_cpu_core_s": 22.079,
+        "peak_tree_rss_gib": 2.101,
+        "peak_vram_used_gib": 49.752,
+        "max_observed_kernel_batch_width": 1,
+        "lanes": 1,
+        "lane_width": 1,
+        "circuit_root": "1906ce82c1c41c6b18530835e691dfd842064b9e0bd899c365649da6546546dd",
+        "rust_ms": [
+          289.3
+        ],
+        "python_ms": [
+          1781.1
+        ],
+        "wasm_ms": [
+          497.4
+        ],
+        "verified": 1,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit": {
+            "n": 6,
+            "host_gap_s": 6.603,
+            "exec_s": 0.216
+          },
+          "sumcheck": {
+            "n": 14,
+            "host_gap_s": 2.951,
+            "exec_s": 1.684
+          },
+          "pair_sc": {
+            "n": 59,
+            "host_gap_s": 1.692,
+            "exec_s": 0.151
+          },
+          "gkr_prove": {
+            "n": 1,
+            "host_gap_s": 1.014,
+            "exec_s": 1.866
+          },
+          "commit_root": {
+            "n": 25,
+            "host_gap_s": 0.485,
+            "exec_s": 1.334
+          },
+          "halve": {
+            "n": 58,
+            "host_gap_s": 0.168,
+            "exec_s": 0.008
+          },
+          "commit_open": {
+            "n": 25,
+            "host_gap_s": 0.047,
+            "exec_s": 1.373
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.002
+          },
+          "encode": {
+            "n": 1,
+            "host_gap_s": 0.0,
+            "exec_s": 0.007
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.008
+          }
+        },
+        "host_gap_tail_s": 0.06
+      },
+      "B=8": {
+        "B": 8,
+        "wall_s": 154.881,
+        "per_req_s": 19.36,
+        "cpu_core_s": 170.805,
+        "gpu_kernel_s": 76.92,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 1084.947,
+            "calls": 8,
+            "thread_cpu_s": 141.408
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 294.074,
+            "calls": 8,
+            "thread_cpu_s": 37.777
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 166.316,
+            "calls": 248,
+            "thread_cpu_s": 19.826
+          },
+          "dsl._instance_terms": {
+            "s": 82.373,
+            "calls": 112,
+            "thread_cpu_s": 12.289
+          },
+          "dsl._degree": {
+            "s": 13.288,
+            "calls": 112,
+            "thread_cpu_s": 1.06
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 6.579,
+            "calls": 24,
+            "thread_cpu_s": 2.097
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 0.87,
+            "calls": 8,
+            "thread_cpu_s": 0.166
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 0.615,
+            "calls": 16,
+            "thread_cpu_s": 0.022
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.122,
+            "calls": 344,
+            "thread_cpu_s": 0.109
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.025,
+            "calls": 8,
+            "thread_cpu_s": 0.005
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.016,
+            "calls": 8,
+            "thread_cpu_s": 0.016
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._materialize": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_values": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._logup_mult": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 120,
+            "launches": 15,
+            "max_width": 8,
+            "wall_s": 7.1832
+          },
+          "commit": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 0.003
+          },
+          "commit_open": {
+            "calls": 264,
+            "launches": 93,
+            "max_width": 8,
+            "wall_s": 13.1842
+          },
+          "commit_root": {
+            "calls": 256,
+            "launches": 67,
+            "max_width": 8,
+            "wall_s": 12.4064
+          },
+          "encode": {
+            "calls": 24,
+            "launches": 3,
+            "max_width": 8,
+            "wall_s": 0.0607
+          },
+          "fold4": {
+            "calls": 88,
+            "launches": 11,
+            "max_width": 8,
+            "wall_s": 0.0319
+          },
+          "gkr_fused": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 15.1564
+          },
+          "halve": {
+            "calls": 11280,
+            "launches": 1410,
+            "max_width": 8,
+            "wall_s": 1.5744
+          },
+          "merkle": {
+            "calls": 88,
+            "launches": 11,
+            "max_width": 8,
+            "wall_s": 0.0691
+          },
+          "pair_sc": {
+            "calls": 6104,
+            "launches": 790,
+            "max_width": 8,
+            "wall_s": 5.6949
+          },
+          "pcs_weight": {
+            "calls": 680,
+            "launches": 85,
+            "max_width": 8,
+            "wall_s": 6.9249
+          },
+          "release_shared": {
+            "calls": 8,
+            "launches": 1,
+            "max_width": 8,
+            "wall_s": 0.0725
+          },
+          "sumcheck_mat": {
+            "calls": 112,
+            "launches": 14,
+            "max_width": 8,
+            "wall_s": 14.5585
+          }
+        },
+        "rss_hwm_gib": 8.518,
+        "rss_children_hwm_gib": 8.518,
+        "compile_stats": {
+          "parallel_compile_s": 18.582,
+          "parallel_compiled": 8,
+          "requests": 8
+        },
+        "tree_cpu_core_s": 275.578,
+        "peak_tree_rss_gib": 13.586,
+        "peak_vram_used_gib": 52.9,
+        "max_observed_kernel_batch_width": 8,
+        "lanes": 1,
+        "lane_width": 8,
+        "circuit_root": "1906ce82c1c41c6b18530835e691dfd842064b9e0bd899c365649da6546546dd",
+        "rust_ms": [
+          290.1,
+          290.8,
+          290.4,
+          285.7,
+          284.2,
+          285.7,
+          285.5,
+          284.1
+        ],
+        "python_ms": [
+          1783.2,
+          1817.5,
+          1788.3,
+          1783.5,
+          1785.3,
+          1790.9,
+          1775.8,
+          1780.3
+        ],
+        "wasm_ms": [
+          496.8,
+          538.1,
+          496.3,
+          489.8,
+          469.4,
+          439.8,
+          497.1,
+          486.2
+        ],
+        "verified": 8,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit_root": {
+            "n": 33,
+            "host_gap_s": 51.16,
+            "exec_s": 13.174
+          },
+          "sumcheck_mat": {
+            "n": 14,
+            "host_gap_s": 12.018,
+            "exec_s": 14.632
+          },
+          "pair_sc": {
+            "n": 148,
+            "host_gap_s": 5.53,
+            "exec_s": 4.917
+          },
+          "halve": {
+            "n": 63,
+            "host_gap_s": 2.195,
+            "exec_s": 0.677
+          },
+          "commit_open": {
+            "n": 33,
+            "host_gap_s": 1.528,
+            "exec_s": 13.264
+          },
+          "pcs_weight": {
+            "n": 85,
+            "host_gap_s": 1.468,
+            "exec_s": 7.633
+          },
+          "gkr_fused": {
+            "n": 1,
+            "host_gap_s": 0.784,
+            "exec_s": 15.167
+          },
+          "release_shared": {
+            "n": 5,
+            "host_gap_s": 0.136,
+            "exec_s": 0.98
+          },
+          "claim_values": {
+            "n": 48,
+            "host_gap_s": 0.018,
+            "exec_s": 27.785
+          },
+          "encode": {
+            "n": 3,
+            "host_gap_s": 0.008,
+            "exec_s": 0.064
+          },
+          "commit": {
+            "n": 1,
+            "host_gap_s": 0.002,
+            "exec_s": 0.007
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.001,
+            "exec_s": 0.046
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.082
+          }
+        },
+        "host_gap_tail_s": 1.228,
+        "speedup_vs_B1_wall": 1.02,
+        "speedup_vs_B1_gpu_exec": 0.81
+      },
+      "B=8,lanes=2": {
+        "B": 8,
+        "lanes": 2,
+        "error": "c4_host_profile.py profile --data <redacted-path> failed (rc=1):\n[profile] lane pool ready in 4.0s (mps=True)\nTraceback (most recent call last):\n  File \"<redacted-path>\", line 490, in <module>\n    main()\n  File \"<redacted-path>\", line 486, in main\n    {\"prep\": cmd_prep, \"profile\": cmd_profile}[a.cmd](a)\n  File \"<redacted-path>\", line 234, in cmd_profile\n    return cmd_profile_lanes(a, env, reqs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<redacted-path>\", line 383, in cmd_profile_lanes\n    pool.prove_batch(sub[:a.lanes])            # warmup: one request per lane\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<redacted-path>\", line 142, in prove_batch\n    raise RuntimeError(f\"lane failed: {arts}\")\nRuntimeError: lane failed: OutOfMemoryError: Out of memory allocating 402,653,184 bytes (allocated so far: 47,949,283,328 bytes)."
+      },
+      "B=16": {
+        "B": 16,
+        "wall_s": 306.227,
+        "per_req_s": 19.139,
+        "cpu_core_s": 359.551,
+        "gpu_kernel_s": 149.252,
+        "stages": {
+          "prove_relation2_multiphase(total)": {
+            "s": 4325.965,
+            "calls": 16,
+            "thread_cpu_s": 283.268
+          },
+          "multi_pcs.prove_multi_open": {
+            "s": 1306.075,
+            "calls": 16,
+            "thread_cpu_s": 84.058
+          },
+          "folded_engine._commit_packed_group": {
+            "s": 685.428,
+            "calls": 496,
+            "thread_cpu_s": 37.238
+          },
+          "dsl._instance_terms": {
+            "s": 306.334,
+            "calls": 224,
+            "thread_cpu_s": 25.235
+          },
+          "dsl._degree": {
+            "s": 33.7,
+            "calls": 224,
+            "thread_cpu_s": 2.182
+          },
+          "folded_engine.pack_phase_adaptive": {
+            "s": 22.327,
+            "calls": 48,
+            "thread_cpu_s": 1.801
+          },
+          "folded_engine.plan_unified_gkr_batches": {
+            "s": 5.289,
+            "calls": 16,
+            "thread_cpu_s": 0.375
+          },
+          "folded_engine._eval_vec_claim_prover": {
+            "s": 4.842,
+            "calls": 32,
+            "thread_cpu_s": 0.046
+          },
+          "folded_engine._claim_weight_table": {
+            "s": 0.275,
+            "calls": 688,
+            "thread_cpu_s": 0.222
+          },
+          "multi_gkr.sample_gkr_masks": {
+            "s": 0.092,
+            "calls": 16,
+            "thread_cpu_s": 0.01
+          },
+          "folded_engine.choose_group_nbits": {
+            "s": 0.031,
+            "calls": 16,
+            "thread_cpu_s": 0.031
+          },
+          "compile_circuit(witness-fill)": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._build_gkr_leaves_direct": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._prove_gkr_on_packed_leaves": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "folded_engine._sumcheck_prove_fpn2": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._materialize": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_values": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._claim_value_prover": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          },
+          "dsl._logup_mult": {
+            "s": 0.0,
+            "calls": 0,
+            "thread_cpu_s": 0.0
+          }
+        },
+        "kernel_stats": {
+          "claim_values": {
+            "calls": 240,
+            "launches": 15,
+            "max_width": 16,
+            "wall_s": 10.1873
+          },
+          "commit": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 0.0041
+          },
+          "commit_open": {
+            "calls": 528,
+            "launches": 244,
+            "max_width": 16,
+            "wall_s": 26.6957
+          },
+          "commit_root": {
+            "calls": 512,
+            "launches": 168,
+            "max_width": 16,
+            "wall_s": 24.8723
+          },
+          "encode": {
+            "calls": 48,
+            "launches": 4,
+            "max_width": 16,
+            "wall_s": 0.1198
+          },
+          "fold4": {
+            "calls": 176,
+            "launches": 13,
+            "max_width": 16,
+            "wall_s": 0.0554
+          },
+          "gkr_fused": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 29.9855
+          },
+          "halve": {
+            "calls": 21696,
+            "launches": 1361,
+            "max_width": 16,
+            "wall_s": 1.7427
+          },
+          "merkle": {
+            "calls": 176,
+            "launches": 12,
+            "max_width": 16,
+            "wall_s": 0.1313
+          },
+          "pair_sc": {
+            "calls": 12208,
+            "launches": 883,
+            "max_width": 16,
+            "wall_s": 10.0268
+          },
+          "pcs_weight": {
+            "calls": 1792,
+            "launches": 112,
+            "max_width": 16,
+            "wall_s": 18.9665
+          },
+          "release_shared": {
+            "calls": 16,
+            "launches": 1,
+            "max_width": 16,
+            "wall_s": 0.0521
+          },
+          "sumcheck_mat": {
+            "calls": 224,
+            "launches": 14,
+            "max_width": 16,
+            "wall_s": 26.4125
+          }
+        },
+        "rss_hwm_gib": 15.779,
+        "rss_children_hwm_gib": 15.779,
+        "compile_stats": {
+          "parallel_compile_s": 33.873,
+          "parallel_compiled": 16,
+          "requests": 16
+        },
+        "tree_cpu_core_s": 613.041,
+        "peak_tree_rss_gib": 24.116,
+        "peak_vram_used_gib": 70.344,
+        "max_observed_kernel_batch_width": 16,
+        "lanes": 1,
+        "lane_width": 16,
+        "circuit_root": "1906ce82c1c41c6b18530835e691dfd842064b9e0bd899c365649da6546546dd",
+        "rust_ms": [
+          287.4,
+          284.0,
+          290.7,
+          287.0,
+          288.1,
+          222.9,
+          286.1,
+          284.7,
+          283.3,
+          286.1,
+          287.5,
+          288.4,
+          286.0,
+          285.7,
+          292.1,
+          289.5
+        ],
+        "python_ms": [
+          1782.2,
+          1782.2,
+          1770.9,
+          1861.5,
+          1778.4,
+          1778.5,
+          1778.2,
+          1781.4,
+          1778.8,
+          1785.0,
+          1788.9,
+          1784.9,
+          1784.0,
+          1795.5,
+          1876.1,
+          1787.0
+        ],
+        "wasm_ms": [
+          487.3,
+          487.8,
+          487.6,
+          488.7,
+          482.4,
+          489.8,
+          491.9,
+          489.3,
+          500.0,
+          486.2,
+          498.6,
+          485.1,
+          490.9,
+          490.5,
+          496.2,
+          500.1
+        ],
+        "verified": 16,
+        "shared_nonzero_64b_blocks": 0,
+        "proof_bytes": 8388608,
+        "host_gap_before_op_s": {
+          "commit_root": {
+            "n": 33,
+            "host_gap_s": 97.257,
+            "exec_s": 26.42
+          },
+          "sumcheck_mat": {
+            "n": 14,
+            "host_gap_s": 23.484,
+            "exec_s": 26.598
+          },
+          "pair_sc": {
+            "n": 175,
+            "host_gap_s": 9.508,
+            "exec_s": 10.15
+          },
+          "commit_open": {
+            "n": 35,
+            "host_gap_s": 7.94,
+            "exec_s": 27.188
+          },
+          "pcs_weight": {
+            "n": 113,
+            "host_gap_s": 2.959,
+            "exec_s": 21.054
+          },
+          "halve": {
+            "n": 65,
+            "host_gap_s": 2.752,
+            "exec_s": 1.921
+          },
+          "gkr_fused": {
+            "n": 1,
+            "host_gap_s": 1.655,
+            "exec_s": 30.019
+          },
+          "release_shared": {
+            "n": 9,
+            "host_gap_s": 0.041,
+            "exec_s": 3.678
+          },
+          "encode": {
+            "n": 3,
+            "host_gap_s": 0.016,
+            "exec_s": 0.127
+          },
+          "claim_values": {
+            "n": 102,
+            "host_gap_s": 0.012,
+            "exec_s": 93.621
+          },
+          "commit": {
+            "n": 1,
+            "host_gap_s": 0.005,
+            "exec_s": 0.013
+          },
+          "fold4": {
+            "n": 11,
+            "host_gap_s": 0.001,
+            "exec_s": 0.066
+          },
+          "merkle": {
+            "n": 11,
+            "host_gap_s": 0.0,
+            "exec_s": 0.157
+          }
+        },
+        "host_gap_tail_s": 2.029,
+        "speedup_vs_B1_wall": 1.03,
+        "speedup_vs_B1_gpu_exec": 0.83
+      },
+      "B=16,lanes=2": {
+        "B": 16,
+        "lanes": 2,
+        "error": "c4_host_profile.py profile --data <redacted-path> failed (rc=1):\n[profile] lane pool ready in 4.0s (mps=True)\nTraceback (most recent call last):\n  File \"<redacted-path>\", line 490, in <module>\n    main()\n  File \"<redacted-path>\", line 486, in main\n    {\"prep\": cmd_prep, \"profile\": cmd_profile}[a.cmd](a)\n  File \"<redacted-path>\", line 234, in cmd_profile\n    return cmd_profile_lanes(a, env, reqs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<redacted-path>\", line 383, in cmd_profile_lanes\n    pool.prove_batch(sub[:a.lanes])            # warmup: one request per lane\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<redacted-path>\", line 142, in prove_batch\n    raise RuntimeError(f\"lane failed: {arts}\")\nRuntimeError: lane failed: OutOfMemoryError: Out of memory allocating 402,653,184 bytes (allocated so far: 46,674,214,912 bytes, limit set to: 18,446,744,073,709,551,615 bytes)."
+      }
+    },
+    "profile_distribution_B1": {
+      "stages": {
+        "prove_relation2_multiphase(total)": {
+          "s": 16.108,
+          "calls": 1,
+          "thread_cpu_s": 16.023
+        },
+        "compile_circuit(witness-fill)": {
+          "s": 3.561,
+          "calls": 1,
+          "thread_cpu_s": 3.539
+        },
+        "multi_pcs.prove_multi_open": {
+          "s": 3.401,
+          "calls": 1,
+          "thread_cpu_s": 3.39
+        },
+        "dsl._materialize": {
+          "s": 2.396,
+          "calls": 2542,
+          "thread_cpu_s": 2.387
+        },
+        "folded_engine._commit_packed_group": {
+          "s": 2.09,
+          "calls": 31,
+          "thread_cpu_s": 2.07
+        },
+        "folded_engine._prove_gkr_on_packed_leaves": {
+          "s": 1.866,
+          "calls": 1,
+          "thread_cpu_s": 1.835
+        },
+        "folded_engine._sumcheck_prove_fpn2": {
+          "s": 1.7,
+          "calls": 14,
+          "thread_cpu_s": 1.697
+        },
+        "dsl._claim_values": {
+          "s": 1.043,
+          "calls": 15,
+          "thread_cpu_s": 1.041
+        },
+        "folded_engine._build_gkr_leaves_direct": {
+          "s": 1.001,
+          "calls": 1,
+          "thread_cpu_s": 0.998
+        },
+        "dsl._instance_terms": {
+          "s": 0.367,
+          "calls": 14,
+          "thread_cpu_s": 0.367
+        },
+        "dsl._logup_mult": {
+          "s": 0.189,
+          "calls": 5,
+          "thread_cpu_s": 0.189
+        },
+        "folded_engine.plan_unified_gkr_batches": {
+          "s": 0.11,
+          "calls": 1,
+          "thread_cpu_s": 0.11
+        },
+        "dsl._degree": {
+          "s": 0.046,
+          "calls": 14,
+          "thread_cpu_s": 0.046
+        },
+        "folded_engine.pack_phase_adaptive": {
+          "s": 0.037,
+          "calls": 3,
+          "thread_cpu_s": 0.037
+        },
+        "folded_engine._eval_vec_claim_prover": {
+          "s": 0.004,
+          "calls": 2,
+          "thread_cpu_s": 0.004
+        },
+        "folded_engine._claim_weight_table": {
+          "s": 0.003,
+          "calls": 43,
+          "thread_cpu_s": 0.003
+        },
+        "folded_engine.choose_group_nbits": {
+          "s": 0.001,
+          "calls": 1,
+          "thread_cpu_s": 0.001
+        },
+        "multi_gkr.sample_gkr_masks": {
+          "s": 0.0,
+          "calls": 1,
+          "thread_cpu_s": 0.0
+        },
+        "dsl._claim_value_prover": {
+          "s": 0.0,
+          "calls": 0,
+          "thread_cpu_s": 0.0
+        }
+      },
+      "host_gap_before_op_s": {
+        "commit": {
+          "n": 6,
+          "host_gap_s": 6.603,
+          "exec_s": 0.216
+        },
+        "sumcheck": {
+          "n": 14,
+          "host_gap_s": 2.951,
+          "exec_s": 1.684
+        },
+        "pair_sc": {
+          "n": 59,
+          "host_gap_s": 1.692,
+          "exec_s": 0.151
+        },
+        "gkr_prove": {
+          "n": 1,
+          "host_gap_s": 1.014,
+          "exec_s": 1.866
+        },
+        "commit_root": {
+          "n": 25,
+          "host_gap_s": 0.485,
+          "exec_s": 1.334
+        },
+        "halve": {
+          "n": 58,
+          "host_gap_s": 0.168,
+          "exec_s": 0.008
+        },
+        "commit_open": {
+          "n": 25,
+          "host_gap_s": 0.047,
+          "exec_s": 1.373
+        },
+        "fold4": {
+          "n": 11,
+          "host_gap_s": 0.0,
+          "exec_s": 0.002
+        },
+        "encode": {
+          "n": 1,
+          "host_gap_s": 0.0,
+          "exec_s": 0.007
+        },
+        "merkle": {
+          "n": 11,
+          "host_gap_s": 0.0,
+          "exec_s": 0.008
+        }
+      }
+    },
+    "best_B8": {
+      "config": {
+        "lanes": 1,
+        "lane_width": 8
+      },
+      "per_req_s": 19.36,
+      "speedup_vs_B1_wall": 1.02,
+      "speedup_vs_B1_gpu_exec": 0.81
+    },
+    "best_B16": {
+      "config": {
+        "lanes": 1,
+        "lane_width": 16
+      },
+      "per_req_s": 19.139,
+      "speedup_vs_B1_wall": 1.03,
+      "speedup_vs_B1_gpu_exec": 0.83
+    },
+    "peak_tree_rss_gib": 24.116
+  }
+}

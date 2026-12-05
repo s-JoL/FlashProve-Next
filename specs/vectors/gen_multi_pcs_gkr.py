@@ -11,7 +11,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from flashprove_next.field import ONE, P, ZERO, hadd, hf, hmul, hsub
+from prover.fpn_prover.backend.field import ONE, P, ZERO, hadd, hf, hmul, hsub
 from prover.fpn_prover.backend import multi_gkr as MG
 from prover.fpn_prover.backend import multi_pcs as MP
 from prover.fpn_prover.backend.fpn2 import Fpn2Transcript

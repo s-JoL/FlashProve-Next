@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from flashprove_next.field import ONE, P, ZERO, eq1, hadd, hf, hmul, hsub, lagrange_eval
+from .field import ONE, P, ZERO, eq1, hadd, hf, hmul, hsub, lagrange_eval
 
 from . import cuda_engine as CE
 from .fpn2 import Fpn2Transcript, dec3, enc3, enc3s
@@ -232,14 +232,14 @@ def pack_real_leaves(layout: MultiGkrLayout, real_num, real_den, mask_a, mask_d)
 
 # ----------------------------------------------------------------------------- CPU / GPU GKR round ops
 def _eq_table_host(pt):
-    from flashprove_next.field import CPU
+    from .field import CPU
     if not pt:
         return np.array([[1, 0, 0]], dtype=np.uint64)
     return np.ascontiguousarray(CPU.eq_table(list(pt)).T, dtype=np.uint64)
 
 
 def _gkr_round_host(cols, alpha):
-    from flashprove_next.field import CPU
+    from .field import CPU
 
     def emul(a, b):
         a0, a1, a2 = a[:, 0], a[:, 1], a[:, 2]

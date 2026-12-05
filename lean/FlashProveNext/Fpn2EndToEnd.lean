@@ -40,6 +40,26 @@ conditional on that record. They are not unconditional soundness theorems for th
    at fixed challenges (Libra masks, the `ZK_ROWS = 3` blinding rows, `z_blind`) is distributed
    independently of the witness.
 
+6. C5, relation 2 (`LLM_INFERENCE_V2`, descriptor version 2, `Q ≥ 128`). `Sample2`,
+   `Rel2.WeldedInference`, `Rel2Game`, `Rel2Game.badAccept`, `Rel2Game.accept_typed`,
+   `Rel2Game.accept_q128`, `Rel2CryptoAssumptions`, `Rel2CryptoAssumptions.ofFailUniv`, `rel2Spec`,
+   `fpn2_rel2_v2_lifetime_general`, `fpn2_rel2_v2_soundness`,
+   `fpn2_rel2_v2_welded_inference_soundness`: the bad-accept event of
+   `verifyBytesRel2WithPublic` and `≤ 2^-40` for it, conditional on the record
+   `Rel2CryptoAssumptions` (three named failure masses, extraction, and composition of the
+   wire rounds). The statement interprets the pinned descriptor over decoded opening cells.
+   Acceptance enters as the typed predicate `Rel2TypedVerify` and implies the `Q ≥ 128` floor.
+   These declarations sit in the namespace `FlashProveNext`. The separate
+   `fpn2_rel2_v2_hash_grade_40_soundness` combines the proof-only game with ideal
+   42-slot trace draws and a compiler slot-refinement premise.
+7. C5, relation 2 zero knowledge. `tailEqRow`, `tail_degenerate_card_le`,
+   `tail_joint_surjective`, `Rel2ZkRound`, `Rel2ZkRound.maskHom_surjective`, `rel2ZkShape`,
+   `Rel2ZkProtocol`, `rel2_v2_zk_witness_independent`, `rel2_v2_zk_simulator_indistinguishable`,
+   `rel2_v2_zk_view_indistinguishable`, `rel2_v2_zk_simulator_public`: a causal multi-round model
+   of the masked messages (Libra masks, group tails, blinded claims, the one-time pad of the main
+   chain) in which the honest transcript distribution equals the uniform simulator's at every
+   non-degenerate transcript and is within `2 · Pr_sim[degenerate]` of it overall.
+
 Scope (what is NOT proved here).
 (a) Every lifetime theorem takes a `CryptoAssumptions` record. Its fields are listed, one by one,
     in `THEOREM.md` §2.4. The field `rbr_round_analysis` is not a cryptographic assumption: it is
@@ -67,10 +87,25 @@ Scope (what is NOT proved here).
     view-independence proof. `BucketSampling` is about the sampler of the decoding relation and is
     not used by the relation-4 / relation-5 verifiers; the sampling term of the lifetime bound comes
     from `SpotCheck.frac_bad_bound` through `Rel4Round.spot`.
+(e) Item 6 proves a conditional bound for the pinned descriptor's ASTs and signed lookups.
+    The source compiler, full-pool sampling and the composition of all verifier rounds remain
+    separate proof obligations. The witness conclusion outside `badAccept` follows from the event
+    definition. The numerical bound on its measure is the content of the reduction.
+(f) Item 7 is a model. `Rel2ZkProtocol` describes a prover whose round-`i` message is
+    `shift + maskHom(challenge data)(fresh mask)`; that the deployed prover's messages have this
+    form (which cells are random, that each view claim has its own blinding cells, that every
+    main-chain message is a function of `B + Σ θ^(g+1) F_g`) is not derived from the prover's code.
+    The simulator is exact only at non-degenerate transcripts; the mass of the degenerate ones
+    enters as `|Goodᶜ| / |T|` and is not bounded here beyond the per-round facts
+    (`tail_degenerate_card_le`: a fraction `nv / |E|` of evaluation points; `ρ = 0`: one value),
+    because the challenge map is an arbitrary causal function, not a random oracle. Merkle roots
+    are not in the transcript of the model: hiding of the commitments and the programming of the
+    oracle are outside Lean. One proof only.
 -/
 import Mathlib
 import FlashProveNext.MaskJoint
 import FlashProveNext.Fpn2Soundness
+import FlashProveNext.Fpn2Rel2Composition
 import FlashProveNext.Fpn2Gadgets
 
 set_option autoImplicit false
@@ -1166,6 +1201,810 @@ theorem constrained_mask_binding_fp3 {vb : ℕ} (A M : (Fin vb → Bool) → Fp3
 end ZK
 
 end Fpn2EndToEnd
+
+/-! ## 6. Relation 2 (`LLM_INFERENCE_V2`, descriptor version 2, `Q ≥ 128`): soundness bridge -/
+
+section Rel2Sound
+
+open Finset
+
+/-- The sample space of a relation-2 game: `Qn` lazily sampled random-oracle answers, each one
+algebraic challenge, `k` spot-check seeds and `q` query-position seeds (`Rel2Ans k q`). -/
+abbrev Sample2 (k q Qn : ℕ) : Type := Fin Qn → Rel2Ans k q
+
+/-- **A relation-2 soundness game.** The policy pins circuit and statement and does not allow
+reduced security; the descriptor bytes are fixed, decode to a version-2 descriptor with `q` queries
+per opening chain; a sample of the random oracle determines the three hash functions, the public
+input bytes and the bytes the adversary outputs. -/
+structure Rel2Game (k q Qn : ℕ) where
+  pol : Rel2.Policy
+  hpol : pol.allowReduced = false
+  rawDesc : ByteArray
+  desc : Rel2.CircuitDesc
+  hdesc : Rel2.decodeCircuitDesc rawDesc = .ok desc
+  hv2 : desc.version = 2
+  hq : desc.queries = q
+  oracles : Sample2 k q Qn → Rel2.Oracles
+  rawPub : Sample2 k q Qn → ByteArray
+  proof : Sample2 k q Qn → ByteArray
+
+namespace Rel2Game
+
+variable {k q Qn : ℕ}
+
+/-- The executable verifier accepts the adversary's bytes with claim `acc`. -/
+def Accepts (G : Rel2Game k q Qn) (a : Sample2 k q Qn) (acc : Rel2.Accepted) : Prop :=
+  Rel2.verifyBytesRel2WithPublic (G.oracles a) G.pol (G.proof a) G.rawDesc (G.rawPub a) = .ok acc
+
+/-- Read the roots and challenges with the verifier's statement prelude. -/
+def preludeInputs (G : Rel2Game k q Qn) (a : Sample2 k q Qn) :
+    Except RejectCode (List Bytes × List (List Fp3)) :=
+  Rel2.statementInputs (G.oracles a).toRel3Oracles G.desc
+    (toBytes ((G.proof a).extract 0 headerLen)) (toBytes (G.rawPub a))
+    ⟨Fpn2Transcript.init (G.oracles a).hFs labelV2,
+      ⟨(G.proof a).extract headerLen (headerLen + Rel2.bodyUsed G.desc), 0⟩⟩
+
+/-- Bind the semantics to the public inputs, group roots and phase challenges of these bytes. -/
+def Inputs (G : Rel2Game k q Qn) (a : Sample2 k q Qn) (pubIn : Rel2.PublicInputs)
+    (roots : List Bytes) (ch : List (List Fp3)) : Prop :=
+  Rel2.PublicSpec G.desc (G.rawPub a) pubIn ∧ G.preludeInputs a = .ok (roots, ch)
+
+/-- The accepted proof has an opening of the committed words whose decoded cells satisfy the
+entire decoded descriptor. -/
+def Statement (G : Rel2Game k q Qn) (a : Sample2 k q Qn) : Prop :=
+  ∃ pubIn roots ch, ∃ w : Rel2.Opening, G.Inputs a pubIn roots ch ∧
+    w.Binds (G.oracles a).toRel3Oracles G.desc roots ∧
+    Rel2.WeldedInference G.desc pubIn ch w.cells
+
+/-- Anchor the first round claim in the descriptor's unbatched algebraic semantics. -/
+def claimAt (G : Rel2Game k q Qn) (a : Sample2 k q Qn) (w : Rel2.Opening)
+    {n : ℕ} (tail : Fin n → Prop) : Fin (n + 1) → Prop :=
+  Fin.cases (∀ pubIn roots ch, G.Inputs a pubIn roots ch →
+    Rel2.InitialClaims G.desc pubIn ch w.cells) tail
+
+open Classical in
+/-- **The bad-accept event of `verifyBytesRel2WithPublic`**: the samples on which the executable
+verifier accepts a claim whose statement is false. -/
+noncomputable def badAccept (G : Rel2Game k q Qn) : Finset (Sample2 k q Qn) :=
+  univ.filter fun a => ∃ acc, G.Accepts a acc ∧ ¬ G.Statement a
+
+theorem mem_badAccept (G : Rel2Game k q Qn) (a : Sample2 k q Qn) :
+    a ∈ G.badAccept ↔ ∃ acc, G.Accepts a acc ∧ ¬ G.Statement a := by
+  simp [badAccept]
+
+/-- Acceptance in the game is the typed predicate `Rel2TypedVerify`. -/
+theorem accept_typed (G : Rel2Game k q Qn) {a : Sample2 k q Qn} {acc : Rel2.Accepted}
+    (h : G.Accepts a acc) :
+    Rel2.Rel2TypedVerify (G.oracles a) G.pol (G.proof a) G.rawDesc (G.rawPub a) acc :=
+  (Rel2.verifyBytesRel2WithPublic_refines_typed _ _ _ _ _ _).mp h
+
+/-- **Acceptance forces the `Q ≥ 128` regime**: the game's policy does not allow reduced security
+and its descriptor has version 2. -/
+theorem accept_q128 (G : Rel2Game k q Qn) {a : Sample2 k q Qn} {acc : Rel2.Accepted}
+    (h : G.Accepts a acc) : 128 ≤ q :=
+  G.hq ▸ Rel2.rel2WithPublic_v2_requires_q128 G.hpol h G.hdesc G.hv2
+
+/-- Acceptance pins the concrete public inputs and phase prelude used by the semantics. -/
+theorem accept_inputs (G : Rel2Game k q Qn) {a : Sample2 k q Qn} {acc : Rel2.Accepted}
+    (h : G.Accepts a acc) : ∃ pubIn roots ch, G.Inputs a pubIn roots ch := by
+  obtain ⟨_, d, pubIn, _, _, hd, _, _, _, hpub, ⟨_, hbody, _⟩, _⟩ := G.accept_typed h
+  rw [G.hdesc] at hd
+  cases hd
+  obtain ⟨roots, ch, hc⟩ := hbody.statementInputs_ok
+  exact ⟨pubIn, roots, ch, hpub, hc⟩
+
+/-- Below 128 queries nothing is accepted, so the bad event is empty. -/
+theorem badAccept_eq_empty_of_lt (G : Rel2Game k q Qn) (h : q < 128) :
+    G.badAccept = ∅ := by
+  apply Finset.eq_empty_of_forall_notMem
+  intro a ha
+  obtain ⟨acc, hacc, _⟩ := (G.mem_badAccept a).mp ha
+  have := G.accept_q128 hacc
+  omega
+
+/-- Outside the bad event, an accepted claim has a witness. -/
+theorem statement_of_good (G : Rel2Game k q Qn) {a : Sample2 k q Qn}
+    (hgood : a ∉ G.badAccept) {acc : Rel2.Accepted} (hacc : G.Accepts a acc) :
+    G.Statement a := by
+  by_contra hns
+  exact hgood ((G.mem_badAccept a).mpr ⟨acc, hacc, hns⟩)
+
+end Rel2Game
+
+/-- Read the roots using the same prelude as `Inputs`. The empty list is
+only used for rejected preludes. -/
+def Rel2Game.committedRoots {k q Qn : ℕ} (G : Rel2Game k q Qn) (a : Sample2 k q Qn) :
+    List Bytes :=
+  ((G.preludeInputs a).toOption.map Prod.fst).getD []
+
+/-- Words are chosen from the reverse traversal of the recorded frames. The
+proximity premise supplies cells for those very words. -/
+noncomputable def Rel2Game.recoveredOpening {k q Qn : ℕ} (G : Rel2Game k q Qn)
+    (a : Sample2 k q Qn) (log : Finset ByteArray) (cells : Rel2.Witness) : Rel2.Opening where
+  cells := cells
+  words i := Rel2.recoverGroupWord (G.oracles a).toRel3Oracles log (G.desc.groups[i]?.getD 0)
+    ((G.committedRoots a)[i]?.getD [])
+
+/-- Remaining premises of the decoded-descriptor soundness reduction.
+`prepare` has type-level access only to the strict prefix. Its correspondence
+to the verifier squeezes remains in the wire-round analysis. Merkle coverage
+and RS proximity of the reconstructed words are supplied separately. -/
+structure Rel2CryptoAssumptions {k q Qn : ℕ} (G : Rel2Game k q Qn) (num den : ℕ)
+    (Δro Δmk Δpx : ℝ) where
+  prepare : (j : Fin Qn) → ({i : Fin Qn // i < j} → Rel2Ans k q) → Rel2Round k q num den
+  FailRO : Finset (Sample2 k q Qn)
+  ro_bound : (FailRO.card : ℝ) ≤ Δro * (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn
+  FailMerkle : Finset (Sample2 k q Qn)
+  merkle_bound : (FailMerkle.card : ℝ) ≤ Δmk * (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn
+  FailProx : Finset (Sample2 k q Qn)
+  prox_bound : (FailProx.card : ℝ) ≤ Δpx * (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn
+  commitLog : Sample2 k q Qn → Finset ByteArray
+  decodedCells : Sample2 k q Qn → Rel2.Witness
+  log_complete : ∀ a, a ∉ FailRO ∪ FailMerkle ∪ FailProx →
+    ∀ acc, G.Accepts a acc → ∀ pubIn roots ch, G.Inputs a pubIn roots ch →
+      ∀ i : Fin G.desc.groups.length, ∃ root, roots[i.val]? = some root ∧
+        Nonempty (Rel2.LoggedCosetTree (G.oracles a).toRel3Oracles (commitLog a)
+          (G.desc.groups[i] + 1) root)
+  decode_near : ∀ a, a ∉ FailRO ∪ FailMerkle ∪ FailProx →
+    ∀ acc, G.Accepts a acc → ∀ i : Fin G.desc.groups.length,
+      Rel2.NearGroup G.desc.groups[i] ((G.recoveredOpening a (commitLog a) (decodedCells a)).words i)
+        (decodedCells a i)
+  R : Sample2 k q Qn → ℕ
+  tail : ∀ a, Fin (R a) → Prop
+  qIdx : ∀ a, Fin (R a) → Fin Qn
+  pcs_proximity_final : ∀ a, a ∉ FailRO ∪ FailMerkle ∪ FailProx → ∀ acc,
+    Rel2.Rel2TypedVerify (G.oracles a) G.pol (G.proof a) G.rawDesc (G.rawPub a) acc →
+    G.claimAt a (G.recoveredOpening a (commitLog a) (decodedCells a)) (tail a) (Fin.last (R a))
+  rbr_round_analysis : ∀ a, a ∉ FailRO ∪ FailMerkle ∪ FailProx → ∀ acc,
+    Rel2.Rel2TypedVerify (G.oracles a) G.pol (G.proof a) G.rawDesc (G.rawPub a) acc →
+    ∀ r : Fin (R a), ¬ G.claimAt a (G.recoveredOpening a (commitLog a) (decodedCells a)) (tail a) r.castSucc →
+      G.claimAt a (G.recoveredOpening a (commitLog a) (decodedCells a)) (tail a) r.succ →
+      a (qIdx a r) ∈ (prepare (qIdx a r) (fun i => a i.val)).esc
+
+namespace Rel2CryptoAssumptions
+
+variable {k q Qn : ℕ} {G : Rel2Game k q Qn} {num den : ℕ} {Δro Δmk Δpx : ℝ}
+
+/-- The total failure event. -/
+noncomputable def Fail (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) :
+    Finset (Sample2 k q Qn) :=
+  A.FailRO ∪ A.FailMerkle ∪ A.FailProx
+
+/-- The round prepared from the oracle history. -/
+def st (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) (j : Fin Qn) (a : Sample2 k q Qn) :
+    Rel2Round k q num den :=
+  A.prepare j (fun i => a i.val)
+
+theorem ro_lazy (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx)
+    (j : Fin Qn) (a : Sample2 k q Qn) (x : Rel2Ans k q) :
+    A.st j (Function.update a j x) = A.st j a :=
+  Rel2.prepared_prefix_lazy A.prepare j a x
+
+noncomputable def extract (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) (a : Sample2 k q Qn) :
+    Rel2.Opening :=
+  G.recoveredOpening a (A.commitLog a) (A.decodedCells a)
+
+theorem extract_binds (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx)
+    {a : Sample2 k q Qn} (hf : a ∉ A.Fail) {acc : Rel2.Accepted} (ha : G.Accepts a acc)
+    {pubIn : Rel2.PublicInputs} {roots : List Bytes} {ch : List (List Fp3)}
+    (hi : G.Inputs a pubIn roots ch) :
+    (A.extract a).Binds (G.oracles a).toRel3Oracles G.desc roots := by
+  have hroots : G.committedRoots a = roots := by
+    unfold Rel2Game.committedRoots
+    rw [hi.2]
+    rfl
+  apply Rel2.opening_binds_of_logged_decoding (log := A.commitLog a)
+  intro i
+  obtain ⟨root, hr, ht⟩ := A.log_complete a hf acc ha pubIn roots ch hi i
+  refine ⟨root, hr, ht, ?_, A.decode_near a hf acc ha i⟩
+  simp [extract, Rel2Game.recoveredOpening, hroots, hr]
+
+/-- Union bound over the three failure events. -/
+theorem fail_bound (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) :
+    (A.Fail.card : ℝ) ≤ (Δro + Δmk + Δpx) * (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn := by
+  have h1 : (A.Fail.card : ℝ)
+      ≤ (A.FailRO.card : ℝ) + (A.FailMerkle.card : ℝ) + (A.FailProx.card : ℝ) := by
+    have h := (Finset.card_union_le (A.FailRO ∪ A.FailMerkle) A.FailProx).trans
+      (Nat.add_le_add_right (Finset.card_union_le A.FailRO A.FailMerkle) _)
+    exact_mod_cast h
+  have := A.ro_bound
+  have := A.merkle_bound
+  have := A.prox_bound
+  nlinarith
+
+/-- The failure masses are non-negative in total. -/
+theorem delta_nonneg (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) :
+    0 ≤ Δro + Δmk + Δpx := by
+  have h := A.fail_bound
+  have hN : (0 : ℝ) < (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn :=
+    pow_pos (Nat.cast_pos.mpr Fintype.card_pos) Qn
+  have h0 : (0 : ℝ) ≤ (A.Fail.card : ℝ) := Nat.cast_nonneg _
+  by_contra hneg
+  rw [not_le] at hneg
+  nlinarith
+
+end Rel2CryptoAssumptions
+
+/-- **Consistency of the record.** With `FailRO = univ` (`Δ_ro = 1`, `Δ_mk = Δ_px = 0`) every
+assumption is vacuous and the record is inhabited for every game: it cannot be contradictory, and
+all it asserts is carried by how small the failure masses are. -/
+noncomputable def Rel2CryptoAssumptions.ofFailUniv {k q Qn : ℕ}
+    (G : Rel2Game k q Qn) (num den : ℕ) (w0 : Rel2.Opening) : Rel2CryptoAssumptions G num den 1 0 0 where
+  prepare := fun _ _ => .poly Polynomial.X Polynomial.X_ne_zero (by simp)
+  FailRO := univ
+  ro_bound := by simp
+  FailMerkle := ∅
+  merkle_bound := by simp
+  FailProx := ∅
+  prox_bound := by simp
+  commitLog := fun _ => ∅
+  decodedCells := fun _ => w0.cells
+  log_complete := fun a ha => absurd (by simp) ha
+  decode_near := fun a ha => absurd (by simp) ha
+  R := fun _ => 0
+  tail := fun _ i => i.elim0
+  qIdx := fun _ i => i.elim0
+  pcs_proximity_final := fun a ha => absurd (by simp) ha
+  rbr_round_analysis := fun a ha => absurd (by simp) ha
+
+/-- **`ProtocolRBRSpec` for the bad-accept event of `verifyBytesRel2WithPublic`.** `hInit`: a
+false statement, `extract_binds` and the decoded public inputs of the accepted run make the
+extracted witness violate the welded constraints, so by `ir_correspondence` the first claim is
+false. `hFinal`: acceptance is `Rel2TypedVerify` (`verifyBytesRel2WithPublic_refines_typed`), so by
+`pcs_proximity_final` the last claim is true. `hStep`: `rbr_round_analysis` on the same typed
+predicate. -/
+noncomputable def rel2Spec {k q Qn : ℕ} (G : Rel2Game k q Qn) {num den : ℕ}
+    {Δro Δmk Δpx : ℝ} (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx) :
+    ProtocolRBRSpec A.st (fun _ => True) Rel2Round.esc (G.badAccept) A.Fail where
+  R := A.R
+  roundHolds := fun a => G.claimAt a (A.extract a) (A.tail a)
+  qIdx := A.qIdx
+  hInit := fun a ha hf h0 => by
+    obtain ⟨acc, hacc, hns⟩ := (G.mem_badAccept a).mp ha
+    obtain ⟨pubIn, roots, ch, hin⟩ := G.accept_inputs hacc
+    exact hns ⟨pubIn, roots, ch, A.extract a, hin, A.extract_binds hf hacc hin,
+      Rel2.ir_correspondence (h0 pubIn roots ch hin)⟩
+  hFinal := fun a ha hf => by
+    obtain ⟨acc, hacc, _⟩ := (G.mem_badAccept a).mp ha
+    exact A.pcs_proximity_final a hf acc (G.accept_typed hacc)
+  hStep := fun a ha hf r h0 h1 => by
+    obtain ⟨acc, hacc, _⟩ := (G.mem_badAccept a).mp ha
+    exact ⟨trivial, A.rbr_round_analysis a hf acc (G.accept_typed hacc) r h0 h1⟩
+
+/-- **General lifetime bound for `verifyBytesRel2WithPublic`** (descriptor version 2) under
+`Rel2CryptoAssumptions`:
+`Pr[badAccept] ≤ Δ_ro + Δ_mk + Δ_px + Q_n · ((1 − σ)^k + 2^-106)`.
+The per-round densities are those proved in `rel2Round_esc_card_le`, which needs `q ≥ 128`; when
+`q < 128` the executable verifier accepts nothing (`Rel2Game.accept_q128`). -/
+theorem fpn2_rel2_v2_lifetime_general {k q Qn : ℕ} (G : Rel2Game k q Qn)
+    {num den : ℕ} {Δro Δmk Δpx : ℝ} (A : Rel2CryptoAssumptions G num den Δro Δmk Δpx)
+    (hden : 0 < den) :
+    ((G.badAccept).card : ℝ)
+      ≤ ((Δro + Δmk + Δpx) + Qn * (rel4Miss k num den + (2 ^ 106)⁻¹))
+        * (Fintype.card (Rel2Ans k q) : ℝ) ^ Qn := by
+  have hm0 := rel4Miss_nonneg k num den
+  by_cases hq : 128 ≤ q
+  · exact rbr_lifetime_soundness A.st A.ro_lazy (fun _ => True) Rel2Round.esc Rel2Round.isSpot
+      (rel4Eps (rel4Miss k num den)) (rel4Miss k num den + (2 ^ 106)⁻¹)
+      (add_nonneg hm0 (by positivity))
+      (fun b => by cases b <;> simp [rel4Eps, hm0])
+      (fun s _ => rel2Round_esc_card_le k q num den hden hq s)
+      (G.badAccept) A.Fail (Δro + Δmk + Δpx) A.fail_bound
+      (hpath_of_protocol_spec (rel2Spec G A))
+  · rw [G.badAccept_eq_empty_of_lt (by omega)]
+    have hΔ := A.delta_nonneg
+    simp only [Finset.card_empty, Nat.cast_zero]
+    positivity
+
+/-- **End-to-end soundness of `Fpn2Rel2` v2 (`k = 105`, `σ = 1/2`, `Q_n ≤ 2^64`,
+`Δ_ro + Δ_mk + Δ_px ≤ 2^-42`):** `Pr[badAccept] ≤ 2^-40`. -/
+theorem fpn2_rel2_v2_soundness {q Qn : ℕ} (G : Rel2Game 105 q Qn)
+    {Δro Δmk Δpx : ℝ} (A : Rel2CryptoAssumptions G 1 2 Δro Δmk Δpx) (hQ : Qn ≤ 2 ^ 64)
+    (hΔ : Δro + Δmk + Δpx ≤ (2 ^ 42)⁻¹) :
+    ((G.badAccept).card : ℝ) ≤ (2 ^ 40)⁻¹ * (Fintype.card (Rel2Ans 105 q) : ℝ) ^ Qn := by
+  refine (fpn2_rel2_v2_lifetime_general G A (by norm_num)).trans
+    (mul_le_mul_of_nonneg_right ?_ (by positivity))
+  have hQr : (Qn : ℝ) ≤ 2 ^ 64 := by exact_mod_cast hQ
+  rw [rel4Miss_half]
+  have h1 : (Qn : ℝ) * ((1 / 2) ^ 105 + (2 ^ 106)⁻¹) ≤ 2 ^ 64 * ((1 / 2) ^ 105 + (2 ^ 106)⁻¹) :=
+    mul_le_mul_of_nonneg_right hQr (by positivity)
+  have h2 : (2 ^ 42 : ℝ)⁻¹ + 2 ^ 64 * ((1 / 2) ^ 105 + (2 ^ 106)⁻¹) ≤ (2 ^ 40)⁻¹ := by norm_num
+  linarith
+
+/-- Conditional lifetime soundness for the decoded circuit. A good acceptance has an
+opening whose cells satisfy every encoded constraint and signed lookup balance. The source
+compiler, the full pre-commitment trace and its unsampled block pools are outside this statement. -/
+theorem fpn2_rel2_v2_welded_inference_soundness {q Qn : ℕ} (G : Rel2Game 105 q Qn)
+    {Δro Δmk Δpx : ℝ} (A : Rel2CryptoAssumptions G 1 2 Δro Δmk Δpx) (hQ : Qn ≤ 2 ^ 64)
+    (hΔ : Δro + Δmk + Δpx ≤ (2 ^ 42)⁻¹) :
+    (G.badAccept.card : ℝ) ≤ (2 ^ 40)⁻¹ * (Fintype.card (Rel2Ans 105 q) : ℝ) ^ Qn ∧
+    ∀ a, a ∉ G.badAccept → ∀ acc, G.Accepts a acc → 128 ≤ q ∧ G.Statement a :=
+  ⟨fpn2_rel2_v2_soundness G A hQ hΔ, fun _ ha _ hacc =>
+    ⟨G.accept_q128 hacc, G.statement_of_good ha hacc⟩⟩
+
+/-- The proof transcript consumes public trace draws as input. When its
+prepared rounds contain only algebraic and PCS checks, the separate spot
+term drops from the proof bound. -/
+theorem fpn2_rel2_v2_proof_only_soundness {k q Qn : ℕ} (G : Rel2Game k q Qn)
+    {Δro Δmk Δpx : ℝ} (A : Rel2CryptoAssumptions G 1 2 Δro Δmk Δpx)
+    (hproof : ∀ j pre, (A.prepare j pre).isSpot = false)
+    (hQ : Qn ≤ 2^64) (hΔ : Δro + Δmk + Δpx ≤ (2^42)⁻¹) :
+    (G.badAccept.card : ℝ) ≤ (2^41)⁻¹ * (Fintype.card (Rel2Ans k q) : ℝ)^Qn := by
+  by_cases hq : 128 ≤ q
+  · have h := rbr_lifetime_soundness A.st A.ro_lazy
+      (fun t => t.isSpot = false) Rel2Round.esc Rel2Round.isSpot (fun _ => (2^106 : ℝ)⁻¹)
+      ((2^106 : ℝ)⁻¹) (by positivity) (fun _ => le_rfl)
+      (fun t ht => by simpa [rel4Eps, ht] using rel2Round_esc_card_le k q 1 2 (by decide) hq t)
+      G.badAccept A.Fail (Δro + Δmk + Δpx) A.fail_bound (by
+        intro a ha
+        rcases hpath_of_protocol_spec (rel2Spec G A) a ha with hf | ⟨j, _, hj⟩
+        · exact Or.inl hf
+        · exact Or.inr ⟨j, hproof _ _, hj⟩)
+    refine h.trans (mul_le_mul_of_nonneg_right ?_ (by positivity))
+    have hQr : (Qn : ℝ) ≤ 2^64 := by exact_mod_cast hQ
+    have hnum : (2^42 : ℝ)⁻¹ + 2^64 * (2^106)⁻¹ = (2^41)⁻¹ := by norm_num
+    rw [← hnum]
+    exact add_le_add hΔ (mul_le_mul_of_nonneg_right hQr (by positivity))
+  · rw [G.badAccept_eq_empty_of_lt (by omega), card_empty, Nat.cast_zero]
+    positivity
+
+/-- Independent slot draws for the applicable strata of one fixed precommitted
+trace. Attention and FFN each have a prefill and a decode stratum. -/
+abbrev HashGrade40Draws {ι : Type*} (Block : ι → Type*) := (i : ι) → Fin 42 → Block i
+
+set_option maxRecDepth 2048 in
+open Classical in
+/-- For a fixed trace and independent uniform full-coordinate draws, count a
+wire acceptance as bad if either the descriptor is false or a pool is at
+least half bad. The proof oracle may be queried adaptively for each choice
+of draws. The slot premise is the compiler and precommitment refinement. -/
+theorem fpn2_rel2_v2_hash_grade_40_soundness {ι : Type*} [Fintype ι]
+    (Block : ι → Type*) [∀ i, Fintype (Block i)] [∀ i, DecidableEq (Block i)]
+    (bad : (i : ι) → Finset (Block i)) {k q Qn : ℕ}
+    (G : HashGrade40Draws Block → Rel2Game k q Qn) {Δro Δmk Δpx : ℝ}
+    (A : ∀ draws, Rel2CryptoAssumptions (G draws) 1 2 Δro Δmk Δpx)
+    (hproof : ∀ draws j pre, ((A draws).prepare j pre).isSpot = false)
+    (hQ : Qn ≤ 2^64) (hΔ : Δro + Δmk + Δpx ≤ (2^42)⁻¹)
+    (hslots : ∀ draws a acc, (G draws).Accepts a acc → (G draws).Statement a →
+      ∀ i j, draws i j ∉ bad i) :
+    let D := HashGrade40Draws Block
+    let S := Sample2 k q Qn
+    let badAccept := (univ : Finset (D × S)).filter fun x =>
+      (∃ acc, (G x.1).Accepts x.2 acc) ∧
+        (¬ (G x.1).Statement x.2 ∨ ∃ i, Fintype.card (Block i) ≤ 2 * (bad i).card)
+    (badAccept.card : ℝ) ≤ (2^40)⁻¹ * Fintype.card (D × S) ∧
+    ∀ x : D × S, x ∉ badAccept → ∀ acc, (G x.1).Accepts x.2 acc →
+      128 ≤ q ∧ (G x.1).Statement x.2 ∧ ∀ i, 2 * (bad i).card < Fintype.card (Block i) := by
+  classical
+  dsimp only
+  let Good : HashGrade40Draws Block → Prop := fun draws =>
+    ∃ a acc, (G draws).Accepts a acc ∧ (G draws).Statement a
+  letI : DecidablePred Good := fun draws => Classical.propDecidable (Good draws)
+  let halfBad := (univ : Finset (HashGrade40Draws Block)).filter fun draws =>
+    Good draws ∧ ∃ i, Fintype.card (Block i) ≤ 2 * (bad i).card
+  let falseDesc := (univ : Finset (HashGrade40Draws Block)).biUnion fun draws =>
+    (G draws).badAccept.image (Prod.mk draws)
+  have hslots' (draws : HashGrade40Draws Block) (h : Good draws) :
+      ∀ i j, draws i j ∉ bad i := by
+    obtain ⟨a, acc, ha, ht⟩ := h
+    exact hslots draws a acc ha ht
+  have hhalf := Rel2.hash_grade_40_bad_accept_card_le Block bad Good hslots'
+  have hhalf' : (halfBad.card : ℝ) ≤ (2^42)⁻¹ * Fintype.card (HashGrade40Draws Block) := by
+    have hc := (Nat.cast_le (α := ℝ)).mpr hhalf
+    simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat] at hc
+    apply (le_inv_mul_iff₀ (by positivity : (0 : ℝ) < 2^42)).mpr
+    rw [mul_comm]
+    unfold halfBad
+    exact hc
+  have hdesc : (falseDesc.card : ℝ) ≤
+      (2^41)⁻¹ * (Fintype.card (HashGrade40Draws Block) : ℝ) * Fintype.card (Sample2 k q Qn) := by
+    have hcard := Nat.cast_le (α := ℝ) |>.mpr (card_biUnion_le
+      (s := (univ : Finset (HashGrade40Draws Block)))
+      (t := fun draws => (G draws).badAccept.image (Prod.mk draws)))
+    refine hcard.trans ?_
+    push_cast
+    calc
+      _ ≤ ∑ draws : HashGrade40Draws Block, (2^41 : ℝ)⁻¹ * Fintype.card (Sample2 k q Qn) := by
+        apply sum_le_sum
+        intro draws _
+        rw [card_image_of_injective _ (fun _ _ h => congrArg Prod.snd h)]
+        simpa only [Sample2, Fintype.card_fun, Fintype.card_fin, Nat.cast_pow] using
+          fpn2_rel2_v2_proof_only_soundness (G draws) (A draws) (hproof draws) hQ hΔ
+      _ = _ := by simp only [sum_const, card_univ, nsmul_eq_mul]; ring
+  constructor
+  · have hcover : (univ.filter fun x : HashGrade40Draws Block × Sample2 k q Qn =>
+        (∃ acc, (G x.1).Accepts x.2 acc) ∧
+          (¬ (G x.1).Statement x.2 ∨ ∃ i, Fintype.card (Block i) ≤ 2 * (bad i).card))
+        ⊆ falseDesc ∪ halfBad ×ˢ univ := by
+      intro ⟨draws, a⟩ hx
+      obtain ⟨⟨acc, ha⟩, hf⟩ := (mem_filter.mp hx).2
+      by_cases ht : (G draws).Statement a
+      · exact mem_union_right _ (mem_product.mpr ⟨mem_filter.mpr
+          ⟨mem_univ _, ⟨a, acc, ha, ht⟩, hf.resolve_left (not_not_intro ht)⟩, mem_univ _⟩)
+      · exact mem_union_left _ (mem_biUnion.mpr ⟨draws, mem_univ _,
+          mem_image.mpr ⟨a, ((G draws).mem_badAccept a).mpr ⟨acc, ha, ht⟩, rfl⟩⟩)
+    refine (Nat.cast_le.mpr ((card_le_card hcover).trans (card_union_le _ _))).trans ?_
+    push_cast
+    rw [card_product, card_univ, Nat.cast_mul, Fintype.card_prod, Nat.cast_mul]
+    have hS : (0 : ℝ) ≤ Fintype.card (Sample2 k q Qn) := Nat.cast_nonneg _
+    linarith only [hdesc, mul_le_mul_of_nonneg_right hhalf' hS,
+      mul_nonneg (Nat.cast_nonneg (Fintype.card (HashGrade40Draws Block))) hS]
+  · intro x hx acc ha
+    refine ⟨(G x.1).accept_q128 ha, ?_, ?_⟩
+    · by_contra hn
+      exact hx (mem_filter.mpr ⟨mem_univ _, ⟨acc, ha⟩, Or.inl hn⟩)
+    · intro i
+      by_contra hn
+      exact hx (mem_filter.mpr ⟨mem_univ _, ⟨acc, ha⟩, Or.inr ⟨i, Nat.le_of_not_lt hn⟩⟩)
+
+end Rel2Sound
+
+/-! ## 7. Relation 2 v2: joint tail rank and the multi-round zero-knowledge simulator -/
+
+section Rel2ZK
+
+open Finset Polynomial
+
+section TailEq
+
+variable {E : Type*} [Field E]
+
+/-- The evaluation row of a multilinear evaluation at `z`, restricted to the tail: tail cell `j`
+sits at the cube point `idx j`, and contributes `eq(z, idx j)`. -/
+def tailEqRow {nv ℓ : ℕ} (idx : Fin ℓ → (Fin nv → Bool)) (z : Fin nv → E) : Fin ℓ → E :=
+  fun j => eqKer z (idx j)
+
+/-- The table supported on the tail whose tail cells are the coefficients of the vanishing
+polynomial of the opened points. -/
+noncomputable def tailKernelTable {nv ℓ m : ℕ} (idx : Fin ℓ → (Fin nv → Bool)) (x : Fin m → E) :
+    (Fin nv → Bool) → E :=
+  fun b => ∑ j : Fin ℓ, if idx j = b then (vanishingPoly x).coeff j else 0
+
+theorem tailKernelTable_ne_zero {nv ℓ m : ℕ} (idx : Fin ℓ → (Fin nv → Bool))
+    (hidx : Function.Injective idx) (x : Fin m → E) (hm : m < ℓ) : tailKernelTable idx x ≠ 0 := by
+  intro h
+  have hb := congrFun h (idx ⟨m, hm⟩)
+  simp only [tailKernelTable, Pi.zero_apply] at hb
+  rw [Finset.sum_eq_single (⟨m, hm⟩ : Fin ℓ)
+    (fun j _ hj => if_neg (fun e => hj (hidx e))) (fun h => absurd (mem_univ _) h),
+    if_pos rfl] at hb
+  have hlead : (vanishingPoly x).coeff m = 1 := by
+    have h1 := vanishingPoly_monic x
+    rwa [Monic, leadingCoeff, vanishingPoly_natDegree] at h1
+  simp only at hb
+  rw [hlead] at hb
+  exact one_ne_zero hb
+
+/-- The pairing of the kernel vector with the evaluation row is a multilinear extension. -/
+theorem tailEqRow_dot {nv ℓ m : ℕ} (idx : Fin ℓ → (Fin nv → Bool)) (x : Fin m → E)
+    (z : Fin nv → E) :
+    ∑ j : Fin ℓ, (vanishingPoly x).coeff j * tailEqRow idx z j
+      = mleEval (tailKernelTable idx x) z := by
+  unfold mleEval tailKernelTable tailEqRow
+  simp_rw [Finset.mul_sum, mul_ite, mul_zero]
+  rw [Finset.sum_comm]
+  refine Finset.sum_congr rfl fun j _ => ?_
+  rw [Finset.sum_ite_eq]
+  simp [mul_comm]
+
+/-- **The degenerate evaluation points of a group tail are rare.** For `m < ℓ` opened points and
+an injective placement of the tail cells on the cube, the evaluation points `z` at which the
+evaluation row fails the non-degeneracy condition of `rs_eval_joint_surjective` number at most
+`nv · |E|^(nv−1)`: a fraction `nv / |E|` (multilinear Schwartz–Zippel, `mle_diff_zero_card_le`). -/
+theorem tail_degenerate_card_le [Fintype E] [DecidableEq E] {nv ℓ m : ℕ}
+    (idx : Fin ℓ → (Fin nv → Bool))
+    (hidx : Function.Injective idx) (x : Fin m → E) (hm : m < ℓ) :
+    (univ.filter fun z : Fin nv → E =>
+        ∑ j : Fin ℓ, (vanishingPoly x).coeff j * tailEqRow idx z j = 0).card * Fintype.card E
+      ≤ nv * Fintype.card E ^ nv := by
+  simp_rw [tailEqRow_dot]
+  exact mle_diff_zero_card_le nv _ (tailKernelTable_ne_zero idx hidx x hm)
+
+/-- **Joint tail blinding of one committed group** (descriptor version 2, tail
+`ℓ ≥ 4 Q + 16 > m`). At every non-degenerate evaluation point, the `ℓ` uniformly random tail cells
+map onto the joint view of the `m` opened codeword values (scalings `c_i ≠ 0`) and the group's
+multilinear evaluation: that view is uniform and independent of the data cells. -/
+theorem tail_joint_surjective {nv ℓ m : ℕ} (x c : Fin m → E) (hx : Function.Injective x)
+    (hc : ∀ i, c i ≠ 0) (hm : m < ℓ) (idx : Fin ℓ → (Fin nv → Bool)) (z : Fin nv → E)
+    (hz : ∑ j : Fin ℓ, (vanishingPoly x).coeff j * tailEqRow idx z j ≠ 0) :
+    Function.Surjective (fun r : Fin ℓ → E =>
+      ((fun i : Fin m => c i * ∑ j : Fin ℓ, r j * x i ^ (j : ℕ)),
+        ∑ j : Fin ℓ, r j * tailEqRow idx z j)) :=
+  rs_eval_joint_surjective x c hx hc hm (tailEqRow idx z) hz
+
+end TailEq
+
+/-- The tail view as a homomorphism: `m` scaled Reed–Solomon openings and one evaluation row. -/
+def tailHom {F : Type*} [Field F] {m ℓ : ℕ} (x c : Fin m → F) (e : Fin ℓ → F) :
+    (Fin ℓ → F) →+ (Fin m → F) × F where
+  toFun r := ((fun i => c i * ∑ j : Fin ℓ, r j * x i ^ (j : ℕ)), ∑ j : Fin ℓ, r j * e j)
+  map_zero' := by
+    refine Prod.ext ?_ ?_
+    · funext i; simp
+    · simp
+  map_add' a b := by
+    refine Prod.ext ?_ ?_
+    · funext i
+      simp only [Pi.add_apply, Prod.fst_add, add_mul, Finset.sum_add_distrib, mul_add]
+    · simp only [Pi.add_apply, Prod.snd_add, add_mul, Finset.sum_add_distrib]
+
+/-- A single claim blinded by `z` random cells with weights `lam`. -/
+def dotHom {F : Type*} [Field F] {z : ℕ} (lam : Fin z → F) : (Fin z → F) →+ F where
+  toFun r := ∑ j : Fin z, r j * lam j
+  map_zero' := by simp
+  map_add' a b := by simp only [Pi.add_apply, add_mul, Finset.sum_add_distrib]
+
+theorem dotHom_surjective {F : Type*} [Field F] {z : ℕ} (lam : Fin z → F) (h : lam ≠ 0) :
+    Function.Surjective (dotHom lam) := by
+  classical
+  obtain ⟨j0, hj0⟩ := Function.ne_iff.mp h
+  intro y
+  refine ⟨Pi.single j0 (y / lam j0), ?_⟩
+  show ∑ j : Fin z, (Pi.single j0 (y / lam j0) : Fin z → F) j * lam j = y
+  simp [Pi.single_apply, Finset.sum_ite_eq', div_mul_cancel₀ _ (show lam j0 ≠ 0 from hj0)]
+
+/-- **The masked messages of the relation-2 v2 prover, by masking mechanism.**
+
+* `libra n d` : a Libra-masked sumcheck (a masked GKR layer, a symbolic sumcheck, PCS Step A):
+  the mask `(a_0, a_{i,k})` and the masked round data;
+* `tail ℓ m` : the opening of one committed group: `ℓ` random tail cells, `m < ℓ` opened codeword
+  values and one multilinear evaluation;
+* `claim z` : one view claim blinded by `z` random cells of its column;
+* `pad c` : `c` values one-time padded by the full-length uniform group `B` (the main chain: every
+  folded layer, every Step-B round and `FINAL` are functions of `B + Σ_g θ^(g+1) F_g`). -/
+inductive Rel2ZkRound : Type
+  | libra (n d : ℕ)
+  | tail (ℓ m : ℕ) (h : m < ℓ)
+  | claim (z : ℕ)
+  | pad (c : ℕ)
+
+namespace Rel2ZkRound
+
+/-- The prover's fresh randomness of the round. -/
+def Mask : Rel2ZkRound → Type
+  | libra n d => Fp3Field × (Fin n → Fin d → Fp3Field)
+  | tail ℓ _ _ => Fin ℓ → Fp3Field
+  | claim z => Fin z → Fp3Field
+  | pad c => Fin c → Fp3Field
+
+/-- What the verifier sees of the round. -/
+def View : Rel2ZkRound → Type
+  | libra n d => Fp3Field × (Fin n → Fin d → Fp3Field)
+  | tail _ m _ => (Fin m → Fp3Field) × Fp3Field
+  | claim _ => Fp3Field
+  | pad c => Fin c → Fp3Field
+
+/-- The challenge-derived data that fixes the masking map of the round: the Libra coefficient
+`ρ`; the opened points, their scalings and the evaluation row; the claim weights. -/
+def Chal : Rel2ZkRound → Type
+  | libra _ _ => Fp3Field
+  | tail ℓ m _ => (Fin m → Fp3Field) × (Fin m → Fp3Field) × (Fin ℓ → Fp3Field)
+  | claim z => Fin z → Fp3Field
+  | pad _ => Unit
+
+noncomputable instance instMaskGroup : (s : Rel2ZkRound) → AddCommGroup s.Mask
+  | libra n d => inferInstanceAs (AddCommGroup (Fp3Field × (Fin n → Fin d → Fp3Field)))
+  | tail ℓ _ _ => inferInstanceAs (AddCommGroup (Fin ℓ → Fp3Field))
+  | claim z => inferInstanceAs (AddCommGroup (Fin z → Fp3Field))
+  | pad c => inferInstanceAs (AddCommGroup (Fin c → Fp3Field))
+
+noncomputable instance instViewGroup : (s : Rel2ZkRound) → AddCommGroup s.View
+  | libra n d => inferInstanceAs (AddCommGroup (Fp3Field × (Fin n → Fin d → Fp3Field)))
+  | tail _ m _ => inferInstanceAs (AddCommGroup ((Fin m → Fp3Field) × Fp3Field))
+  | claim _ => inferInstanceAs (AddCommGroup Fp3Field)
+  | pad c => inferInstanceAs (AddCommGroup (Fin c → Fp3Field))
+
+noncomputable instance instMaskFintype : (s : Rel2ZkRound) → Fintype s.Mask
+  | libra n d => inferInstanceAs (Fintype (Fp3Field × (Fin n → Fin d → Fp3Field)))
+  | tail ℓ _ _ => inferInstanceAs (Fintype (Fin ℓ → Fp3Field))
+  | claim z => inferInstanceAs (Fintype (Fin z → Fp3Field))
+  | pad c => inferInstanceAs (Fintype (Fin c → Fp3Field))
+
+noncomputable instance instViewFintype : (s : Rel2ZkRound) → Fintype s.View
+  | libra n d => inferInstanceAs (Fintype (Fp3Field × (Fin n → Fin d → Fp3Field)))
+  | tail _ m _ => inferInstanceAs (Fintype ((Fin m → Fp3Field) × Fp3Field))
+  | claim _ => inferInstanceAs (Fintype Fp3Field)
+  | pad c => inferInstanceAs (Fintype (Fin c → Fp3Field))
+
+noncomputable instance instViewDecEq (s : Rel2ZkRound) : DecidableEq s.View :=
+  Classical.decEq _
+
+/-- The masking map of the round at its challenge data. -/
+noncomputable def maskHom : (s : Rel2ZkRound) → s.Chal → s.Mask →+ s.View
+  | libra n d, ρ => libraPhi n d ρ
+  | tail _ _ _, c => tailHom c.1 c.2.1 c.2.2
+  | claim _, lam => dotHom lam
+  | pad c, _ => AddMonoidHom.id (Fin c → Fp3Field)
+
+/-- The non-degeneracy condition of the round: `ρ ≠ 0`; distinct opened points with nonzero
+scalings and an evaluation row outside the degenerate set of `rs_eval_joint_surjective`; nonzero
+claim weights. The one-time pad has none. -/
+def Nondeg : (s : Rel2ZkRound) → s.Chal → Prop
+  | libra _ _, (ρ : Fp3Field) => ρ ≠ 0
+  | tail ℓ _ _, (c : (Fin _ → Fp3Field) × (Fin _ → Fp3Field) × (Fin ℓ → Fp3Field)) =>
+      Function.Injective c.1 ∧ (∀ i, c.2.1 i ≠ 0) ∧
+        ∑ j : Fin ℓ, (vanishingPoly c.1).coeff j * c.2.2 j ≠ 0
+  | claim _, (lam : Fin _ → Fp3Field) => lam ≠ 0
+  | pad _, _ => True
+
+/-- **Every masking mechanism is surjective at non-degenerate challenge data**: the Libra mask
+(`libra_mask_surjective`), the joint tail rank (`rs_eval_joint_surjective`), a blinded claim, the
+one-time pad. -/
+theorem maskHom_surjective : ∀ (s : Rel2ZkRound) (c : s.Chal), s.Nondeg c →
+    Function.Surjective (s.maskHom c)
+  | libra _ _, _, h => libra_mask_surjective Fpn2EndToEnd.fp3Field_two_ne_zero h
+  | tail _ _ hm, c, h => rs_eval_joint_surjective c.1 c.2.1 h.1 h.2.1 hm c.2.2 h.2.2
+  | claim _, lam, h => dotHom_surjective lam h
+  | pad _, _, _ => Function.surjective_id
+
+end Rel2ZkRound
+
+/-- **The masked-message shape of a relation-2 v2 proof, from the public descriptor alone.** In
+proof order: for each GKR batch its masked layers `k = 1 .. height − 1` (degree 3) and one blinded
+claim per view; for each symbolic sumcheck its Libra-masked cube and one blinded claim per view;
+PCS Step A (degree 2 over `n_max` variables); the opening of every committed group and of the
+Libra group against its tail of `tailLength Q ≥ 4 Q + 16` cells (`4 Q` opened values and one
+evaluation each); and the main chain, padded by the uniform group `B` of `2^n_max` cells.
+`claimCells` is the number of random cells behind one view claim; which cells of a column are
+random is a convention of the prover, not a descriptor field. -/
+def rel2ZkShape (d : Rel2.CircuitDesc) (claimCells : ℕ) : List Rel2ZkRound :=
+  (d.batches.flatMap fun b =>
+      ((List.range (b.height - 1)).map fun k => Rel2ZkRound.libra (k + 1) 3) ++
+        b.views.map fun _ => Rel2ZkRound.claim claimCells) ++
+    (d.sumchecks.flatMap fun sc =>
+      Rel2ZkRound.libra sc.vars sc.degree :: sc.views.map fun _ => Rel2ZkRound.claim claimCells) ++
+    [Rel2ZkRound.libra d.nMax 2] ++
+    (d.groups.map fun _ => Rel2ZkRound.tail (Rel2.tailLength d.queries) (4 * d.queries)
+      (by unfold Rel2.tailLength; omega)) ++
+    [Rel2ZkRound.tail (Rel2.tailLength d.queries) (4 * d.queries)
+      (by unfold Rel2.tailLength; omega), Rel2ZkRound.pad (2 ^ d.nMax)]
+
+/-- The reserved tail of every group exceeds the `4 Q` opened values by at least 16 cells. -/
+theorem rel2_tailLength_ge (q : ℕ) : 4 * q + 16 ≤ Rel2.tailLength q := by
+  unfold Rel2.tailLength; omega
+
+/-- **A relation-2 v2 proof as a causal masked protocol.** `shape` is the public message shape;
+`chal` is the challenge-derived data of each round as a function of the strict transcript prefix
+(Fiat–Shamir with the hash oracle fixed); `shift` is the witness-dependent part of each message,
+again a function of the strict prefix. The prover's round-`i` message is
+`shift i w t + maskHom (shape i) (chal i t) (r i)` for fresh uniform masks `r i`. -/
+structure Rel2ZkProtocol (W : Type) where
+  rounds : ℕ
+  shape : Fin rounds → Rel2ZkRound
+  chal : ∀ i : Fin rounds, (∀ j, (shape j).View) → (shape i).Chal
+  chal_causal : ∀ (i : Fin rounds) (t t' : ∀ j, (shape j).View),
+    (∀ j : Fin rounds, j < i → t j = t' j) → chal i t = chal i t'
+  shift : ∀ i : Fin rounds, W → (∀ j, (shape j).View) → (shape i).View
+  shift_causal : IsCausal shift
+
+namespace Rel2ZkProtocol
+
+variable {W : Type}
+
+/-- The transcript space: fixed by the public shape. -/
+abbrev Transcript (P : Rel2ZkProtocol W) : Type := ∀ j : Fin P.rounds, (P.shape j).View
+
+/-- The masking map of round `i` along the transcript `t`. -/
+noncomputable def maskMap (P : Rel2ZkProtocol W) (i : Fin P.rounds) (t : P.Transcript) :
+    (P.shape i).Mask →+ (P.shape i).View :=
+  (P.shape i).maskHom (P.chal i t)
+
+theorem maskMap_causal (P : Rel2ZkProtocol W) : IsCausalHom P.maskMap := by
+  intro i t t' h
+  unfold maskMap
+  rw [P.chal_causal i t t' h]
+
+/-- A transcript is non-degenerate when every round's challenge data is. -/
+def Nondegenerate (P : Rel2ZkProtocol W) (t : P.Transcript) : Prop :=
+  ∀ i, (P.shape i).Nondeg (P.chal i t)
+
+theorem maskMap_surjective (P : Rel2ZkProtocol W) {t : P.Transcript} (h : P.Nondegenerate t)
+    (i : Fin P.rounds) : Function.Surjective (P.maskMap i t) :=
+  (P.shape i).maskHom_surjective (P.chal i t) (h i)
+
+/-- The honest prover's transcript distribution for the private witness `w`. -/
+noncomputable def honest (P : Rel2ZkProtocol W) (w : W) (t : P.Transcript) : ℝ :=
+  honestProb P.shift P.maskMap w t
+
+/-- **The simulator.** It outputs a uniform transcript. Its only input is the transcript space,
+which is fixed by the public shape `P.shape` (computed from the pinned descriptor by
+`rel2ZkShape`); it reads neither the witness nor the prover's masks. -/
+noncomputable def simulator (P : Rel2ZkProtocol W) (t : P.Transcript) : ℝ :=
+  simProb t
+
+/-- The simulator's distribution is the uniform one on the transcript space. -/
+theorem simulator_uniform (P : Rel2ZkProtocol W) (t : P.Transcript) :
+    P.simulator t = ((Fintype.card P.Transcript : ℝ))⁻¹ := rfl
+
+end Rel2ZkProtocol
+
+/-- **The protocol on the shape of a pinned descriptor.** The rounds and their shapes are
+`rel2ZkShape d claimCells`; only the challenge map and the witness shift are supplied. -/
+def Rel2ZkProtocol.ofDesc {W : Type} (d : Rel2.CircuitDesc) (claimCells : ℕ)
+    (chal : ∀ i : Fin (rel2ZkShape d claimCells).length,
+      (∀ j, ((rel2ZkShape d claimCells).get j).View) → ((rel2ZkShape d claimCells).get i).Chal)
+    (chal_causal : ∀ (i : Fin (rel2ZkShape d claimCells).length)
+      (t t' : ∀ j, ((rel2ZkShape d claimCells).get j).View),
+      (∀ j : Fin (rel2ZkShape d claimCells).length, j < i → t j = t' j) → chal i t = chal i t')
+    (shift : ∀ i : Fin (rel2ZkShape d claimCells).length, W →
+      (∀ j, ((rel2ZkShape d claimCells).get j).View) → ((rel2ZkShape d claimCells).get i).View)
+    (shift_causal : IsCausal shift) : Rel2ZkProtocol W where
+  rounds := (rel2ZkShape d claimCells).length
+  shape := (rel2ZkShape d claimCells).get
+  chal := chal
+  chal_causal := chal_causal
+  shift := shift
+  shift_causal := shift_causal
+
+/-- **The simulator is a function of the public statement only.** Two provers on the shape of the
+same pinned descriptor, with different witness types, witness shifts and challenge maps, are
+simulated by the same distribution: the uniform one on the transcript space of
+`rel2ZkShape d claimCells`. -/
+theorem rel2_v2_zk_simulator_public {W W' : Type} (d : Rel2.CircuitDesc) (claimCells : ℕ)
+    (chal chal' : ∀ i : Fin (rel2ZkShape d claimCells).length,
+      (∀ j, ((rel2ZkShape d claimCells).get j).View) → ((rel2ZkShape d claimCells).get i).Chal)
+    (hc : ∀ (i : Fin (rel2ZkShape d claimCells).length)
+      (t t' : ∀ j, ((rel2ZkShape d claimCells).get j).View),
+      (∀ j : Fin (rel2ZkShape d claimCells).length, j < i → t j = t' j) → chal i t = chal i t')
+    (hc' : ∀ (i : Fin (rel2ZkShape d claimCells).length)
+      (t t' : ∀ j, ((rel2ZkShape d claimCells).get j).View),
+      (∀ j : Fin (rel2ZkShape d claimCells).length, j < i → t j = t' j) → chal' i t = chal' i t')
+    (shift : ∀ i : Fin (rel2ZkShape d claimCells).length, W →
+      (∀ j, ((rel2ZkShape d claimCells).get j).View) → ((rel2ZkShape d claimCells).get i).View)
+    (shift' : ∀ i : Fin (rel2ZkShape d claimCells).length, W' →
+      (∀ j, ((rel2ZkShape d claimCells).get j).View) → ((rel2ZkShape d claimCells).get i).View)
+    (hs : IsCausal shift) (hs' : IsCausal shift') :
+    (Rel2ZkProtocol.ofDesc d claimCells chal hc shift hs).simulator
+      = (Rel2ZkProtocol.ofDesc d claimCells chal' hc' shift' hs').simulator := rfl
+
+/-- **Witness-independence of a relation-2 v2 transcript.** At a non-degenerate transcript the
+number of mask tuples that produce it is the same for any two private witnesses. -/
+theorem rel2_v2_zk_witness_independent {W : Type} (P : Rel2ZkProtocol W) (w w' : W)
+    (t : P.Transcript) (ht : P.Nondegenerate t) :
+    (univ.filter fun r : ∀ i, (P.shape i).Mask =>
+        evalTranscriptDep P.shift P.maskMap w r = t).card
+      = (univ.filter fun r : ∀ i, (P.shape i).Mask =>
+        evalTranscriptDep P.shift P.maskMap w' r = t).card :=
+  multiround_dep_independent P.shift P.maskMap P.shift_causal P.maskMap_causal w w' t
+    (P.maskMap_surjective ht)
+
+/-- **The multi-round zero-knowledge simulator of `Fpn2Rel2` v2.** For every private witness `w`
+(weights, hidden system tokens, CoT tokens, stop tokens: whatever the shift depends on), composing
+the Libra masks, the joint tail rank of every committed group, the blinded view claims and the
+one-time pad of the main chain through the causal multi-round argument:
+
+1. at every non-degenerate transcript the honest prover and the witness-free uniform simulator
+   assign exactly the same probability;
+2. over any set `Good` of non-degenerate transcripts, the two distributions differ by at most
+   `2 · |Goodᶜ| / |T|` in `ℓ_1`, twice the simulator's probability of a degenerate transcript;
+3. if no transcript is degenerate, the two distributions are identical. -/
+theorem rel2_v2_zk_simulator_indistinguishable {W : Type} (P : Rel2ZkProtocol W) (w : W) :
+    (∀ t, P.Nondegenerate t → P.honest w t = P.simulator t) ∧
+    (∀ Good : Finset P.Transcript, (∀ t ∈ Good, P.Nondegenerate t) →
+      ∑ t, |P.honest w t - P.simulator t|
+        ≤ 2 * ((Goodᶜ.card : ℝ) / (Fintype.card P.Transcript : ℝ))) ∧
+    ((∀ t, P.Nondegenerate t) → P.honest w = P.simulator) := by
+  refine ⟨fun t ht => ?_, fun Good hGood => ?_, fun hall => ?_⟩
+  · exact honestProb_eq_simProb P.shift P.maskMap P.shift_causal P.maskMap_causal w t
+      (P.maskMap_surjective ht)
+  · exact honest_sim_dist_le P.shift P.maskMap P.shift_causal P.maskMap_causal Good
+      (fun t ht => P.maskMap_surjective (hGood t ht)) w
+  · exact honestProb_eq_simProb_all P.shift P.maskMap P.shift_causal P.maskMap_causal
+      (fun t => P.maskMap_surjective (hall t)) w
+
+/-- **Any deterministic view of the transcript is simulated as well**: the wire bytes, the Merkle
+openings recomputed from the opened values, or a distinguisher's output have distributions at most
+as far apart as the transcripts. -/
+theorem rel2_v2_zk_view_indistinguishable {W K : Type} [Fintype K] [DecidableEq K]
+    (P : Rel2ZkProtocol W) (w : W) (φ : P.Transcript → K) (Good : Finset P.Transcript)
+    (hGood : ∀ t ∈ Good, P.Nondegenerate t) :
+    ∑ k : K, |∑ t ∈ univ.filter (fun t => φ t = k), (P.honest w t - P.simulator t)|
+      ≤ 2 * ((Goodᶜ.card : ℝ) / (Fintype.card P.Transcript : ℝ)) :=
+  (postprocess_dist_le φ (P.honest w) P.simulator).trans
+    ((rel2_v2_zk_simulator_indistinguishable P w).2.1 Good hGood)
+
+end Rel2ZK
+
 end FlashProveNext
 
 #print axioms FlashProveNext.Fpn2EndToEnd.rel4_accept_e2e
@@ -1229,3 +2068,34 @@ end FlashProveNext
 #print axioms FlashProveNext.Fpn2EndToEnd.fp3Field_two_ne_zero
 #print axioms FlashProveNext.Fpn2EndToEnd.rel4_joint_view_fp3
 #print axioms FlashProveNext.Fpn2EndToEnd.constrained_mask_binding_fp3
+#print axioms FlashProveNext.Rel2Game.mem_badAccept
+#print axioms FlashProveNext.Rel2Game.accept_typed
+#print axioms FlashProveNext.Rel2Game.accept_q128
+#print axioms FlashProveNext.Rel2Game.accept_inputs
+#print axioms FlashProveNext.Rel2Game.badAccept_eq_empty_of_lt
+#print axioms FlashProveNext.Rel2Game.statement_of_good
+#print axioms FlashProveNext.Rel2CryptoAssumptions.ro_lazy
+#print axioms FlashProveNext.Rel2CryptoAssumptions.extract_binds
+#print axioms FlashProveNext.Rel2CryptoAssumptions.fail_bound
+#print axioms FlashProveNext.Rel2CryptoAssumptions.delta_nonneg
+#print axioms FlashProveNext.Rel2CryptoAssumptions.ofFailUniv
+#print axioms FlashProveNext.rel2Spec
+#print axioms FlashProveNext.fpn2_rel2_v2_lifetime_general
+#print axioms FlashProveNext.fpn2_rel2_v2_soundness
+#print axioms FlashProveNext.fpn2_rel2_v2_welded_inference_soundness
+#print axioms FlashProveNext.fpn2_rel2_v2_proof_only_soundness
+#print axioms FlashProveNext.fpn2_rel2_v2_hash_grade_40_soundness
+#print axioms FlashProveNext.tailKernelTable_ne_zero
+#print axioms FlashProveNext.tailEqRow_dot
+#print axioms FlashProveNext.tail_degenerate_card_le
+#print axioms FlashProveNext.tail_joint_surjective
+#print axioms FlashProveNext.dotHom_surjective
+#print axioms FlashProveNext.Rel2ZkRound.maskHom_surjective
+#print axioms FlashProveNext.rel2_tailLength_ge
+#print axioms FlashProveNext.Rel2ZkProtocol.maskMap_causal
+#print axioms FlashProveNext.Rel2ZkProtocol.maskMap_surjective
+#print axioms FlashProveNext.Rel2ZkProtocol.simulator_uniform
+#print axioms FlashProveNext.rel2_v2_zk_simulator_public
+#print axioms FlashProveNext.rel2_v2_zk_witness_independent
+#print axioms FlashProveNext.rel2_v2_zk_simulator_indistinguishable
+#print axioms FlashProveNext.rel2_v2_zk_view_indistinguishable

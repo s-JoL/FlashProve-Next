@@ -11,8 +11,8 @@ import tempfile
 import unittest
 import numpy as np
 
-from flashprove_next import gadgets as G
-from flashprove_next import zk_flat as Z
+from prover.fpn_prover.circuit import dsl as G
+from prover.fpn_prover.circuit import dsl as Z
 from prover.fpn_prover.backend import relation2 as R2
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -245,6 +245,94 @@ class TestRelation2RustE2E(unittest.TestCase):
         s1 = {b1[i:i + 64] for i in range(0, len(b1) - 63, 64)}
         s2 = {b2[i:i + 64] for i in range(0, len(b2) - 63, 64)}
         self.assertEqual(len(s1 & s2), 0)
+
+    def test_multiphase_v2_challenge_ast_and_q128_floor(self):
+        """Multi-phase declarative CircuitDesc v2 (`DESC_VERSION_V2 = 2`, `ChallengeAtom`, unique-decoding Q=128):
+        Phase 0 commits (a, b) with range lookups -> squeezes Fp3 challenge alpha = Challenge(0, 0) ->
+        Phase 1 commits y = a + alpha * b -> proves y - a - alpha * b == 0 in ONE 8 MiB FPN2 container verified
+        by BOTH Rust `fpn-verify` and detached Python `fpn_verify_ref`."""
+        from prover.fpn_prover.backend.field import hadd, hf, hmul
+
+        def _make_multiphase(cheat_phase1: bool = False):
+            ctx = G.Ctx(True)
+            sp = ctx.space("mp", [("x", 6)], padded=False)
+            n = sp.content
+            a_v = (np.arange(n, dtype=np.int64) * 3 + 1) % 32
+            b_v = (np.arange(n, dtype=np.int64) * 5 + 2) % 32
+            ca = sp.col("a", a_v, phase=1)
+            cb = sp.col("b", b_v, phase=1)
+            # Phase-10 committed extension vector `y` whose values depend on squeezed challenge alpha!
+            vy = ctx.cir.vec("mp.y", sp.nv, sp.content, phase=10, tail=0)
+            vy.is_ext = True
+            vy.vals = np.zeros((3, 1 << sp.nv), dtype=np.uint64)
+            cy_ex = Z.Ex.atom(Z.View(vy))
+            alpha_atom = R2.ChallengeAtom(phase=0, idx=0)
+            alpha_ex = Z.Ex.atom(alpha_atom)
+            sp.zero(cy_ex - ca.ex - alpha_ex * cb.ex, tag="mp_lincomb")
+
+            # Range lookup [0, 64) on Phase-0 committed inputs
+            tx = np.arange(64, dtype=np.int64)
+            idx_ex = Z.Ex.atom(Z.IndexP(list(range(6)), 1))
+            lk = ctx.cir.lookups["mp_rng64"] = Z.Lookup("mp_rng64")
+            lk.table = (6, [idx_ex])
+            lk.table_vals = [tx]
+            lk.mult = ctx.cir.vec("mult:mp_rng64", 6, 64, phase=1, tail=0)
+            ctx.cir.lookup("mp_rng64", sp.nv, [ca.ex], sel=sp.sel(), vals=[a_v], sel_vals=np.ones(n, dtype=np.int64))
+            ctx.cir.lookup("mp_rng64", sp.nv, [cb.ex], sel=sp.sel(), vals=[b_v], sel_vals=np.ones(n, dtype=np.int64))
+
+            def _fill_phase1(cir, phase_ch):
+                alpha = phase_ch[0][0]
+                arr = np.zeros((3, 1 << sp.nv), dtype=np.uint64)
+                for i in range(n):
+                    yi = hadd(hf(int(a_v[i])), hmul(alpha, hf(int(b_v[i]))))
+                    if cheat_phase1 and i == 3:
+                        yi = hadd(yi, hf(1))
+                    arr[0, i], arr[1, i], arr[2, i] = yi
+                vy.vals = arr
+
+            phase_plan = [(1, 1, None), (10, 0, _fill_phase1)]
+            return ctx.cir, phase_plan, {(0, 0): alpha_atom}
+
+        # 1. Honest multi-phase v2 proof with unique-decoding Q = 128 -> BOTH Rust & Python VERIFIED!
+        cir, pp, chats = _make_multiphase(cheat_phase1=False)
+        art = R2.prove_relation2_multiphase(cir, pp, chats, b"mp-v2-honest", queries=128, gkr_masks=4, rng=np.random.default_rng(101))
+        self.assertEqual(len(art.container), 8 * 1024 * 1024)
+        rc, out = _run_both(
+            art.container, art.desc,
+            ["--profile", "fpn2-llm-std-v1", "--circuit-root", art.circuit_root.hex(), "--stmt-digest", art.stmt_digest.hex()],
+        )
+        self.assertEqual((rc, out), (0, "VERIFIED"))
+
+        # 2. Static circuit_root invariance: independent re-proving with different statement has IDENTICAL circuit_root
+        #    and ZERO shared 64B private blocks!
+        cir2, pp2, chats2 = _make_multiphase(cheat_phase1=False)
+        art2 = R2.prove_relation2_multiphase(cir2, pp2, chats2, b"mp-v2-other-stmt", queries=128, gkr_masks=4)
+        self.assertEqual(art.circuit_root, art2.circuit_root)
+        b1 = art.container[128:64 + art.body_used]
+        b2 = art2.container[128:64 + art2.body_used]
+        self.assertEqual(len({b1[i:i + 64] for i in range(0, len(b1) - 63, 64)} &
+                             {b2[i:i + 64] for i in range(0, len(b2) - 63, 64)}), 0)
+
+        # 3. Unique-decoding Q = 128 floor enforced on v2: Q = 72 under STANDARD profile MUST reject E_REDUCED_SECURITY!
+        cir_w, pp_w, chats_w = _make_multiphase(cheat_phase1=False)
+        art_w = R2.prove_relation2_multiphase(
+            cir_w, pp_w, chats_w, b"mp-v2-weak-q", queries=72, gkr_masks=4,
+            rng=np.random.default_rng(102), _allow_weak_queries_for_test=True,
+        )
+        rc, out = _run_both(
+            art_w.container, art_w.desc,
+            ["--circuit-root", art_w.circuit_root.hex(), "--stmt-digest", art_w.stmt_digest.hex()],
+        )
+        self.assertEqual((rc, out), (1, "REJECTED: E_REDUCED_SECURITY"))
+
+        # 4. Witness-only Phase-1 forgery (wrong y[3] after challenge squeeze) -> E_SUMCHECK!
+        cir_c, pp_c, chats_c = _make_multiphase(cheat_phase1=True)
+        art_c = R2.prove_relation2_multiphase(cir_c, pp_c, chats_c, b"mp-v2-cheat", queries=128, gkr_masks=4, rng=np.random.default_rng(103))
+        rc, out = _run_both(
+            art_c.container, art_c.desc,
+            ["--circuit-root", art_c.circuit_root.hex(), "--stmt-digest", art_c.stmt_digest.hex()],
+        )
+        self.assertEqual((rc, out), (1, "REJECTED: E_SUMCHECK"))
 
 
 if __name__ == "__main__":

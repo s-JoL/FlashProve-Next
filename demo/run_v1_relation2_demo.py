@@ -29,7 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
-from flashprove_next import gadgets as G, zk_flat as Z  # noqa: E402
+from prover.fpn_prover.circuit import dsl as G, dsl as Z  # noqa: E402
 from prover.fpn_prover.backend import relation2 as R2  # noqa: E402
 
 RUST_BIN = ROOT / "core" / "target" / "release" / "fpn-verify"
@@ -97,8 +97,8 @@ def main() -> int:
             check=True,
         )
 
-    print("=== FlashProve-Next v1.0: FPN2 Relation 2 (LLM_INFERENCE_V2, 8 MiB Fixed-Size, Q=72) CPU Demo ===")
-    art = R2.prove_relation2(_build_circuit(), b"v1.0-demo-statement", queries=72, gkr_masks=4)
+    print("=== FlashProve-Next v2.0: FPN2 Relation 2 (LLM_INFERENCE_V2, 8 MiB Fixed-Size, Q=128) CPU Demo ===")
+    art = R2.prove_relation2(_build_circuit(), b"v2.0-demo-statement", queries=128, gkr_masks=4)
     pin = art.circuit_root.hex()
     sdig = art.stmt_digest.hex()
     print(f"Container size: {len(art.container):,} B (exact 8 MiB, body_used={art.body_used:,} B, desc={len(art.desc):,} B)")
@@ -106,7 +106,7 @@ def main() -> int:
     print(f"Stmt digest:    {sdig}")
 
     checks = [
-        ("Honest proof (fpn2-llm-std-v1, Q=72)", art.container, ["--profile", "fpn2-llm-std-v1", "--circuit-root", pin, "--stmt-digest", sdig], "VERIFIED"),
+        ("Honest proof (fpn2-llm-std-v1, Q=128)", art.container, ["--profile", "fpn2-llm-std-v1", "--circuit-root", pin, "--stmt-digest", sdig], "VERIFIED"),
         ("Missing --circuit-root pin", art.container, ["--profile", "fpn2-llm-std-v1", "--stmt-digest", sdig], "REJECTED: E_CIRCUIT_UNPINNED"),
         ("Wrong --circuit-root pin", art.container, ["--circuit-root", "00" * 32, "--stmt-digest", sdig], "REJECTED: E_CIRCUIT_PINNED"),
         ("Missing --stmt-digest pin", art.container, ["--circuit-root", pin], "REJECTED: E_STMT_UNPINNED"),
@@ -120,7 +120,7 @@ def main() -> int:
         print(f"  [PASS] {label:36s} -> {out:28s} (Rust {t_rs:5.1f} ms | Python {t_py:5.1f} ms)")
 
     # Gate forgery
-    art_g = R2.prove_relation2(_build_circuit(cheat_gate=True), b"v1.0-bad-gate", queries=72, gkr_masks=4)
+    art_g = R2.prove_relation2(_build_circuit(cheat_gate=True), b"v2.0-bad-gate", queries=128, gkr_masks=4)
     out, t_rs, t_py = _verify_both(art_g.container, art_g.desc, ["--circuit-root", art_g.circuit_root.hex(), "--stmt-digest", art_g.stmt_digest.hex()])
     assert out == "REJECTED: E_SUMCHECK", out
     print(f"  [PASS] {'Witness-only gate forgery':36s} -> {out:28s} (Rust {t_rs:5.1f} ms | Python {t_py:5.1f} ms)")
@@ -128,19 +128,19 @@ def main() -> int:
     # Out-of-table lookup forgery
     Z.FORCE = True
     try:
-        art_r = R2.prove_relation2(_build_circuit(cheat_range=True), b"v1.0-bad-range", queries=72, gkr_masks=4)
+        art_r = R2.prove_relation2(_build_circuit(cheat_range=True), b"v2.0-bad-range", queries=128, gkr_masks=4)
     finally:
         Z.FORCE = False
     out, t_rs, t_py = _verify_both(art_r.container, art_r.desc, ["--circuit-root", art_r.circuit_root.hex(), "--stmt-digest", art_r.stmt_digest.hex()])
     assert out == "REJECTED: E_GKR_ROOT", out
     print(f"  [PASS] {'Witness-only range forgery':36s} -> {out:28s} (Rust {t_rs:5.1f} ms | Python {t_py:5.1f} ms)")
 
-    # Zero-knowledge re-proving check (0 shared 64B blocks in private body)
-    art2 = R2.prove_relation2(_build_circuit(), b"v1.0-demo-statement", queries=72, gkr_masks=4)
+    # Zero-knowledge re-proving check (0 shared non-zero 64B blocks across the ENTIRE 8 MiB container)
+    art2 = R2.prove_relation2(_build_circuit(), b"v2.0-demo-statement", queries=128, gkr_masks=4)
     assert len(art.container) == len(art2.container) == 8 * 1024 * 1024
-    b1 = art.container[128:64 + art.body_used]
-    b2 = art2.container[128:64 + art2.body_used]
-    shared = len({b1[i:i + 64] for i in range(0, len(b1) - 63, 64)} & {b2[i:i + 64] for i in range(0, len(b2) - 63, 64)})
+    b1 = {art.container[o:o + 64] for o in range(128, len(art.container), 64)} - {bytes(64)}
+    b2 = {art2.container[o:o + 64] for o in range(128, len(art2.container), 64)} - {bytes(64)}
+    shared = len(b1 & b2)
     assert shared == 0, f"shared 64B blocks: {shared}"
     print(f"  [PASS] {'ZK re-proving (0 shared 64B)':32s} -> shared={shared}, identical_len={len(art2.container):,} B")
     print("ALL v1.0 RELATION-2 CHECKS PASSED!")

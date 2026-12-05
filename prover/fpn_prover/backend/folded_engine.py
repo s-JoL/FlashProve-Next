@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unified Folded ZK Engine (`folded_engine`) for `LLM_INFERENCE_V2` (`FPN2` Relation 2).
 
-Replaces the legacy Stage-1 `zk_flat` prover/verifier (Phase-2 LogUp commitments, 168-query rate-1/4
+Replaces the legacy Stage-1 prover/verifier (Phase-2 LogUp commitments, 168-query rate-1/4
 per-group Basefold, JSON transcripts, 149.8 MB proofs) with ONE unified high-speed folded backend:
 
   1. Raw-byte `Fpn2Transcript` (BLAKE2b-512, specs/11 §4) for all core engine messages;
@@ -17,21 +17,35 @@ per-group Basefold, JSON transcripts, 149.8 MB proofs) with ONE unified high-spe
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
 import time
 from dataclasses import dataclass
 
 import numpy as np
 
-from flashprove_next import zk_flat as Z
-from flashprove_next.field import (
-    CPU, ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hneg, hsub, lagrange_eval,
-)
-
+from ..circuit import dsl as Z
 from . import cuda_engine as CE
 from . import multi_gkr as MG
 from . import multi_pcs as MP
+from .field import (
+    CPU, ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hneg, hsub, lagrange_eval,
+)
 from .fpn2 import Fpn2Transcript, dec3, enc3, enc3s
+
+
+def _canon_norm(x):
+    if isinstance(x, (list, tuple)):
+        return [_canon_norm(v) for v in x]
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, dict):
+        return {k: _canon_norm(v) for k, v in sorted(x.items())}
+    return x
+
+
+def _canon(x) -> bytes:
+    return json.dumps(_canon_norm(x), separators=(",", ":")).encode()
 
 DEFAULT_QUERIES = 100       # rate-1/8 coset-4 Basefold queries (production default)
 DEFAULT_GKR_MASKS = 16      # cancelling mask leaf pairs in the unified GKR tree
@@ -47,7 +61,7 @@ class FoldedEngineError(ValueError):
 
 # ----------------------------------------------------------------------------- Transcript adapter
 class Fpn2TranscriptAdapter:
-    """Adapter presenting the 4-method `zk_flat.Transcript` interface (`absorb`, `ext`, `exts`, `indices`)
+    """Adapter presenting the 4-method `dsl.Transcript` interface (`absorb`, `ext`, `exts`, `indices`)
     on top of the normative raw-byte `Fpn2Transcript` (BLAKE2b-512, specs/11 §4)."""
 
     def __init__(self, label: bytes = b"FPN2/llm-v2"):
@@ -66,16 +80,15 @@ class Fpn2TranscriptAdapter:
     def squeeze_bytes(self, n: int) -> bytes:
         return self.tr.squeeze_bytes(n)
 
-    # Compatibility surface for cir.rounds callbacks (hsel_zk, wsum_zk, mc_zk, attn_zk, gen_zk, api_zk)
+    # Compatibility surface for cir.rounds callbacks
     def absorb(self, *parts):
-        from flashprove_next.transcript import canon
         for p in parts:
             if isinstance(p, (bytes, bytearray)):
                 self.tr.absorb_bytes(b"B" + bytes(p))
             elif isinstance(p, np.ndarray):
                 self.tr.absorb_bytes(b"A" + np.ascontiguousarray(p).tobytes())
             else:
-                self.tr.absorb_bytes(b"J" + canon(p))
+                self.tr.absorb_bytes(b"J" + _canon(p))
 
     def ext(self):
         return self.tr.squeeze_fp3()
@@ -102,13 +115,20 @@ class VecPlacement:
 
 def choose_group_nbits(vecs, queries: int, min_n: int = 10, max_n: int = 26) -> int:
     """Choose an even `n_group` such that every vector has `v.nbits <= n_group - 1` and
-    large circuits pack into fewer groups (min_n=24 at >=32M cells, min_n=26 at >=256M cells)."""
+    circuits pack into compact group counts (1-2 groups <= 1M cells, <= 4 groups < 32M cells,
+    min_n=24 at >=32M cells, min_n=26 at >=256M cells)."""
     max_vb = max((v.nbits for v in vecs), default=0)
     tot_cells = sum(1 << v.nbits for v in vecs)
-    if tot_cells >= (1 << 28):
+    tl = MP.tail_len_for(queries)
+    if tot_cells >= (1 << 30):
         min_n = max(min_n, 26)
     elif tot_cells >= (1 << 25):
         min_n = max(min_n, 24)
+    elif tot_cells > 0:
+        div = 1 if tot_cells <= (1 << 20) else 4
+        target_cap = max(1 << max_vb, (tot_cells + div - 1) // div)
+        need_n = (target_cap + tl - 1).bit_length()
+        min_n = max(min_n, min(22, need_n))
     n = max(min_n, max_vb + 1)
     if n % 2:
         n += 1
@@ -188,35 +208,356 @@ def pack_phase_adaptive(vecs, n_cap: int, queries: int, start_group_idx: int = 0
     return g_lists, placements, g_ns
 
 
+def _freeze_tail(n, rng, seed_threshold):
+    if n <= 0:
+        return None, None
+    if rng is None and n > seed_threshold:
+        import secrets
+        from .folded_vec import EphemeralSeedRng
+
+        key = secrets.token_bytes(32)
+
+        def fill(out):
+            EphemeralSeedRng(key).fill_fp3(out)
+
+        def draw():
+            return EphemeralSeedRng(key).fp3_array(n)
+
+        return draw, fill
+
+    values = MP._os_rand_fp3(n, rng=rng)
+
+    def fill(out):
+        out[:] = values
+
+    return lambda: values, fill
+
+
+def _freeze_vec_compact(v, *, rng=None, activate_ext_gen: bool = False):
+    """Freeze a `Vec`'s committed values (including any `[v.content, 2^v.nbits)` blinding tail)
+    in compact form so the prover NEVER expands `1.5B` base-field cells into `50+ GiB` of 24 B/cell
+    host `(N, 3)` arrays.
+
+    Returns `(fill_into, activate_fn)`:
+      - `fill_into(cells, off)` writes the exact `(sz, 3)` uint64 committed slice into `cells[off : off + sz]`;
+      - `activate_fn()` switches `v` to its matching `v.ext_gen` (called AFTER `cir.rounds` complete so
+        interactive round callbacks can still read `col.v` / `v.vals`).
+    """
+    sz = 1 << v.nbits
+    if v.is_ext:
+        arr = Z._ext_rows(v, 0, sz)
+        n_arr = arr.shape[1]
+        tail_start = min(n_arr, v.content)
+        tail_n = sz - tail_start
+        tail_fn, fill_tail = _freeze_tail(tail_n, rng, 4096)
+
+        base_arr = np.ascontiguousarray(arr[:, :tail_start], dtype=np.uint64)
+
+        def _fill_ext(cells: np.ndarray, off: int):
+            if tail_start > 0:
+                cells[off:off + tail_start, 0] = base_arr[0]
+                cells[off:off + tail_start, 1] = base_arr[1]
+                cells[off:off + tail_start, 2] = base_arr[2]
+            if tail_fn is not None:
+                fill_tail(cells[off + tail_start:off + sz])
+
+        def _ext_gen_e(a0: int, a1: int, on_gpu: bool):
+            out = np.zeros((3, a1 - a0), dtype=np.uint64)
+            c0 = max(a0, 0)
+            c1 = min(a1, tail_start)
+            if c1 > c0:
+                out[:, c0 - a0:c1 - a0] = base_arr[:, c0:c1]
+            if tail_fn is not None and a1 > tail_start:
+                t = tail_fn()
+                t0 = max(a0, tail_start)
+                out[:, t0 - a0:a1 - a0] = t[t0 - tail_start:a1 - tail_start].T
+            if on_gpu:
+                from . import field_gpu as FG
+                return FG.GpuBackend.asarray(out)
+            return out
+
+        _ext_gen_e._full_n = True
+
+        def _activate_e():
+            if v.phase != 20:
+                v.is_ext = True
+                v.vals = None
+                v.ext_gen = _ext_gen_e
+            elif tail_fn is not None:
+                full = np.zeros((3, sz), dtype=np.uint64)
+                if tail_start > 0:
+                    full[:, :tail_start] = base_arr
+                full[:, tail_start:sz] = tail_fn().T
+                v.vals = full
+
+        if activate_ext_gen:
+            _activate_e()
+        return _fill_ext, _activate_e
+
+    raw = Z.wit(v)
+    if raw is None:
+        raise FoldedEngineError("E_WITNESS", f"missing witness values for {v.name}")
+    n_raw = len(raw)
+    tail_start = v.content
+    tail_n = sz - tail_start
+    tail_fn, fill_tail = _freeze_tail(tail_n, rng, 16384)
+
+    raw_fast = raw if raw.dtype in (np.uint8, np.uint16, np.uint32, np.uint64) else (Z.field_u64(raw) if n_raw <= 16384 else None)
+
+    def _fill_base(cells: np.ndarray, off: int):
+        if raw_fast is not None:
+            cells[off:off + n_raw, 0] = raw_fast
+        else:
+            u = Z.field_u64(raw)
+            cells[off:off + len(u), 0] = u
+        if tail_fn is not None:
+            fill_tail(cells[off + tail_start:off + sz])
+
+    def _ext_gen_b(a0: int, a1: int, on_gpu: bool):
+        out = np.zeros((3, a1 - a0), dtype=np.uint64)
+        c1 = min(a1, n_raw)
+        if c1 > a0:
+            out[0, :c1 - a0] = raw_fast[a0:c1] if raw_fast is not None else Z.field_u64(raw[a0:c1])
+        if tail_fn is not None and a1 > tail_start:
+            t = tail_fn()
+            t0 = max(a0, tail_start)
+            out[:, t0 - a0:a1 - a0] = t[t0 - tail_start:a1 - tail_start].T
+        if on_gpu:
+            from . import field_gpu as FG
+            return FG.GpuBackend.asarray(out)
+        return out
+
+    _ext_gen_b._full_n = True
+
+    def _activate_b():
+        v.is_ext = True
+        v.vals = None
+        v.ext_gen = _ext_gen_b
+
+    if activate_ext_gen:
+        _activate_b()
+    return _fill_base, _activate_b
+
+
 def _materialize_group_cells(group_items, data_capacity: int) -> np.ndarray:
     """Assemble host `(data_capacity, 3)` uint64 array for one committed group from its `(Vec, offset)` list."""
     cells = np.zeros((data_capacity, 3), dtype=np.uint64)
     for v, off in group_items:
+        fill_fn, _ = _freeze_vec_compact(v, activate_ext_gen=False)
+        fill_fn(cells, off)
+    return cells
+
+
+DEV_GROUP_MIN_N = 20
+
+
+import contextvars as _cv
+
+# Per-request precomputed group compactions (`batch_prover` computes them in forked compile workers).
+PRECOMPACT = _cv.ContextVar("fpn_group_precompact", default=None)
+
+
+def group_key(g_items):
+    return tuple((int(v.id), int(off)) for v, off in sorted(g_items, key=lambda t: t[1]))
+
+
+def group_compact_host(g_items, ng: int, queries: int):
+    """Host side of `_device_group_assembler`: the vector table `(6, nvec)` int64 and the concatenated compact
+    data (`bdata` int64 for base vectors, `edata` (n, 3) uint64 for Fp3 vectors), exactly what the device kernel
+    re-assembles the committed group cells from."""
+    N = 1 << ng
+    tl = MP.tail_len_for(queries)
+    cap = N - tl
+    rows = []           # (off, sz, nd, tail, kind, ds)
+    b_src, e_src = [], []
+    b_len = e_len = 0
+    for v, off in sorted(g_items, key=lambda t: t[1]):
         sz = 1 << v.nbits
         if v.is_ext:
-            # _ext_rows returns (3, content_or_sz) uint64
             arr = Z._ext_rows(v, 0, sz)
-            n_arr = arr.shape[1]
-            cells[off:off + n_arr, 0] = arr[0]
-            cells[off:off + n_arr, 1] = arr[1]
-            cells[off:off + n_arr, 2] = arr[2]
-            if n_arr < sz:
-                cells[off + n_arr:off + sz] = MP._os_rand_fp3(sz - n_arr)
-            elif v.content < sz:
-                cells[off + v.content:off + sz] = MP._os_rand_fp3(sz - v.content)
+            tail = min(arr.shape[1], v.content)
+            rows.append((off, sz, tail, tail, 1, e_len))
+            e_src.append((e_len, arr, tail))
+            e_len += tail
         else:
             raw = Z.wit(v)
             if raw is None:
                 raise FoldedEngineError("E_WITNESS", f"missing witness values for {v.name}")
-            u = Z.field_u64(raw)
-            cells[off:off + len(u), 0] = u
-            # Note: any content..sz tail of the Vec itself stays 0 (group-level OS-CSPRNG tail blinds PCS!)
-            # Wait: if a vector is queried directly in sumcheck at random r, its own tail rows (if any) are
-            # filled with fresh OS-CSPRNG blinding so individual sumcheck claim values `v~(r)` are ALSO hidden!
-            if v.content < sz:
-                tail_n = sz - v.content
-                cells[off + v.content:off + sz] = MP._os_rand_fp3(tail_n)
-    return cells
+            raw = np.asarray(raw)
+            if raw.dtype == np.uint64:
+                kind, data = 2, raw.view(np.int64)
+            elif raw.dtype.kind in "iub":
+                kind, data = 0, raw
+            else:
+                kind, data = 2, Z.field_u64(raw).view(np.int64)
+            rows.append((off, sz, len(data), v.content, kind, b_len))
+            b_src.append((b_len, data))
+            b_len += len(data)
+    rows.append((cap, tl, 0, 0, 0, 0))     # group PCS blinding tail [cap, N)
+    tab = np.ascontiguousarray(np.asarray(rows, dtype=np.int64).T)
+    bdata = None
+    if b_len:
+        bdata = np.empty(b_len, dtype=np.int64)
+        for s0, data in b_src:
+            np.copyto(bdata[s0:s0 + len(data)], data, casting="unsafe")
+    edata = None
+    if e_len:
+        edata = np.empty((e_len, 3), dtype=np.uint64)
+        for s0, arr, tail in e_src:
+            np.copyto(edata[s0:s0 + tail], np.asarray(arr[:, :tail]).T, casting="unsafe")
+    return tab, bdata, edata
+
+
+def _upload_compact(cp, a):
+    """Device copy of a compact array, or of a spilled `("npy", path)` handoff (memory-mapped, then removed)."""
+    if isinstance(a, tuple) and a and a[0] == "npy":
+        import os
+        path = a[1]
+        try:
+            m = np.load(path, mmap_mode="r")
+            d = cp.asarray(m)
+            del m
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return d
+    return cp.asarray(a)
+
+
+def _device_group_assembler(g_items, ng: int, queries: int, engine):
+    """Upload the compact committed values of every `(Vec, offset)` of a group once and return
+    `dev_fn(start=0, count=None)` re-assembling exact `(count, 3)` group cells on the device (data + ChaCha20
+    blinding tails under a fresh 256-bit OS-CSPRNG key + the group's PCS tail), with zero host `(2^ng, 3)` arrays."""
+    import secrets
+    cp = engine.cp
+    N = 1 << ng
+    pre = PRECOMPACT.get()
+    compact = pre.pop(group_key(g_items), None) if pre else None
+    tab, b_np, e_np = compact if compact is not None else group_compact_host(g_items, ng, queries)
+    nvec = int(tab.shape[1])
+    tab_d = [cp.asarray(np.ascontiguousarray(tab[k])) for k in range(6)]
+    bdata = _upload_compact(cp, b_np) if b_np is not None else cp.zeros(1, dtype=cp.int64)
+    edata = _upload_compact(cp, e_np) if e_np is not None else cp.zeros((1, 3), dtype=cp.uint64)
+    del b_np, e_np, compact
+    key = cp.asarray(np.frombuffer(secrets.token_bytes(32), dtype=np.uint32).copy())
+    kern = engine.k["assemble_group_cells"]
+    blk = engine.block
+
+    def dev_fn(start: int = 0, count: int | None = None):
+        cnt = (N - start) if count is None else int(count)
+        out = cp.empty((cnt, 3), dtype=cp.uint64)
+        if cnt:
+            kern(((cnt + blk - 1) // blk,), (blk,), (out, np.uint64(start), np.uint64(cnt), *tab_d, np.int32(nvec),
+                                                     bdata, edata, key))
+        return out
+
+    dev_fn._nbytes = int(bdata.nbytes + edata.nbytes)
+    return dev_fn
+
+
+def _commit_packed_group(
+    g_items,
+    ng: int,
+    *,
+    queries: int,
+    engine=None,
+    rng=None,
+    release_host: bool = False,
+    activations: list | None = None,
+    retain_code: bool = True,
+) -> MP.GroupCommitment:
+    """Freeze compact Vec slices & tails once and commit one group lazily (freeing host cells if `release_host`)."""
+    if (rng is None and ng >= DEV_GROUP_MIN_N and engine is not None and hasattr(engine, "cp")
+            and "assemble_group_cells" in getattr(engine, "k", ())):
+        return _commit_packed_group_device(g_items, ng, queries=queries, engine=engine, activations=activations,
+                                           retain_code=retain_code)
+    fillers = []
+    pending = []
+    for v, off in g_items:
+        fn, act = _freeze_vec_compact(v, rng=rng)
+        fillers.append((off, fn))
+        pending.append((v, off, act))
+
+    def _build_data(cells: np.ndarray, _cap: int):
+        rdv = CE.active_rendezvous()
+        if ng >= 20 and len(fillers) >= 16 and (rdv is None or rdv.width <= 1):
+            from .folded_vec import _ctr_pool
+            pool = _ctr_pool()
+            nw = getattr(pool, "_max_workers", 1)
+            if nw > 1:
+                # Every (off, fn) writes to a strictly disjoint `cells[off:off+sz]` slice -> thread-safe & bit-exact!
+                chunk = max(1, (len(fillers) + nw - 1) // nw)
+
+                def _run_chunk(sl):
+                    for off, fn in sl:
+                        fn(cells, off)
+
+                futs = [pool.submit(_run_chunk, fillers[i:i + chunk]) for i in range(0, len(fillers), chunk)]
+                for f in futs:
+                    f.result()
+                return
+        for off, fn in fillers:
+            fn(cells, off)
+
+    grp = MP.commit_data_group_lazy(
+        ng, _build_data, queries=queries, engine=engine, rng=rng,
+        release_host=release_host, retain_code=retain_code,
+    )
+
+    def activate(v, off, fallback):
+        if grp.cells is None or v.phase == 20:
+            fallback()
+            return
+
+        def rows(a0, a1, on_gpu):
+            arr = grp.cells[off + a0:off + a1].T
+            if on_gpu:
+                from . import field_gpu as FG
+                return FG.GpuBackend.asarray(arr)
+            return arr
+
+        rows._full_n = True
+        rows._packed_group = (grp, off)
+        v.is_ext = True
+        v.vals = None
+        v.ext_gen = rows
+
+    for v, off, act in pending:
+        if activations is None:
+            activate(v, off, act)
+        else:
+            activations.append(lambda v=v, off=off, act=act: activate(v, off, act))
+    return grp
+
+
+def _commit_packed_group_device(g_items, ng: int, *, queries: int, engine, activations: list | None,
+                                retain_code: bool) -> MP.GroupCommitment:
+    """Device-resident variant of `_commit_packed_group`: same committed values layout (data + uniform blinding),
+    cells assembled and re-assembled on the GPU, every vector re-pointed at device slices after activation."""
+    dev_fn = _device_group_assembler(g_items, ng, queries, engine)
+    grp = MP.commit_data_group_device(ng, dev_fn, engine=engine, retain_code=retain_code)
+
+    def activate(v, off):
+        def rows(a0, a1, on_gpu):
+            d = dev_fn(off + a0, a1 - a0)
+            t = engine.cp.ascontiguousarray(d.T)
+            del d
+            return t if on_gpu else engine.cp.asnumpy(t)
+
+        rows._full_n = True
+        rows._packed_group = (grp, off)
+        v.is_ext = True
+        v.vals = None
+        v.ext_gen = rows
+
+    for v, off in g_items:
+        if activations is None:
+            activate(v, off)
+        else:
+            activations.append(lambda v=v, off=off: activate(v, off))
+    return grp
 
 
 # ----------------------------------------------------------------------------- Unified GKR Lookup Packing
@@ -355,64 +696,38 @@ def plan_unified_gkr(cir, m_mask: int = DEFAULT_GKR_MASKS):
 
 
 def _eval_ex_on_cube(ex, nbits: int, B=CPU) -> np.ndarray:
-    """Evaluate an `Ex` (base or E) over all 2^nbits points of its cube, returning `(2^nbits, 3)` uint64 on host
-    (or device array when `B` is GPU if `return_dev=True`). Uses `B` (CPU or GPU) for vectorized evaluation."""
-    N = 1 << nbits
-    vcache = {}
-    tabs = Z._materialize(B, ex, nbits, vcache)
-    out = B.zeros_e(N)
-    for c, f in ex.terms:
-        if not f:
-            if c != ZERO:
-                out = B.eaddc(out, c)
-            continue
-        acc = None
-        for l, p in f:
-            off, arr = tabs[l.key]
-            if arr.shape[1] == N and off == 0:
-                full = arr
-            else:
-                full = B.zeros_e(N)
-                full[:, off:off + arr.shape[1]] = arr
-            cur = full
-            for _ in range(p - 1):
-                cur = B.emul(cur, full)
-            acc = cur if acc is None else B.emul(acc, cur)
-        if c != ONE:
-            acc = B.escale(acc, c)
-        out = B.eadd(out, acc)
+    """Evaluate an expression over its Boolean cube and return host rows."""
+    out = _eval_ex_on_cube_dev(ex, nbits, B)
     if B is not CPU:
-        out_h = B.tonumpy(out)
-        return np.ascontiguousarray(out_h.T, dtype=np.uint64)
+        out = B.tonumpy(out)
     return np.ascontiguousarray(out.T, dtype=np.uint64)
 
 
-def _eval_ex_on_cube_dev(ex, nbits: int, B):
+def _eval_ex_on_cube_dev(ex, nbits: int, B, vcache=None):
     """Evaluate an `Ex` over 2^nbits points directly on backend `B`, returning `(3, 2^nbits)` array on `B`."""
     N = 1 << nbits
-    vcache = {}
-    tabs = Z._materialize(B, ex, nbits, vcache)
+    tabs = Z._materialize(B, ex, nbits, {} if vcache is None else vcache)
     out = B.zeros_e(N)
     for c, f in ex.terms:
         if not f:
             if c != ZERO:
                 out = B.eaddc(out, c)
             continue
+        # Each materialized factor is zero outside its block. Evaluate
+        # the monomial only where all its factors can be nonzero.
+        factors = [(tabs[lin.key], power) for lin, power in f]
+        start = max(offset for (offset, _), _ in factors)
+        stop = min(offset + values.shape[1] for (offset, values), _ in factors)
+        if start >= stop:
+            continue
         acc = None
-        for l, p in f:
-            off, arr = tabs[l.key]
-            if arr.shape[1] == N and off == 0:
-                full = arr
-            else:
-                full = B.zeros_e(N)
-                full[:, off:off + arr.shape[1]] = arr
-            cur = full
-            for _ in range(p - 1):
-                cur = B.emul(cur, full)
+        for (offset, values), power in factors:
+            local = values[:, start - offset:stop - offset]
+            cur = local
+            for _ in range(power - 1):
+                cur = B.emul(cur, local)
             acc = cur if acc is None else B.emul(acc, cur)
-        if c != ONE:
-            acc = B.escale(acc, c)
-        out = B.eadd(out, acc)
+        B.eaxpy_(out[:, start:stop], acc, c)
     return out
 
 
@@ -431,6 +746,7 @@ def _block_ind_at(off: int, nbits: int, r_gkr) -> tuple[int, int, int]:
 
 def _build_gkr_leaves_direct(
     gkr_lay: MG.MultiGkrLayout, blocks: list[GkrBlock], gamma_lu, beta_lu, mask_a, mask_d, *, B=CPU, engine=None,
+    vcache=None,
 ):
     """Build the full `(2^s, 6)` uint64 leaf array directly at aligned block offsets (GPU-accelerated when B!=CPU)."""
     N = gkr_lay.n_leaves
@@ -439,6 +755,7 @@ def _build_gkr_leaves_direct(
         cp = engine.cp
         leaves = cp.zeros((N, 6), dtype=cp.uint64)
         leaves[:, 3] = 1
+        vc = {} if vcache is None else vcache
         for blk in blocks:
             sz = 1 << blk.nbits
             off = blk.offset
@@ -446,7 +763,7 @@ def _build_gkr_leaves_direct(
                 leaves[off:off + sz, 0] = 1
                 leaves[off:off + sz, 1:3] = 0
             else:
-                num_d = _eval_ex_on_cube_dev(blk.num_ex, blk.nbits, B)  # (3, sz)
+                num_d = _eval_ex_on_cube_dev(blk.num_ex, blk.nbits, B, vcache=vc)  # (3, sz)
                 leaves[off:off + sz, 0] = num_d[0]
                 leaves[off:off + sz, 1] = num_d[1]
                 leaves[off:off + sz, 2] = num_d[2]
@@ -455,7 +772,7 @@ def _build_gkr_leaves_direct(
                 fp[0, :] = np.uint64(blk.tid % P)
             bp = beta_lu
             for col_ex in blk.cols:
-                c_d = _eval_ex_on_cube_dev(col_ex, blk.nbits, B)
+                c_d = _eval_ex_on_cube_dev(col_ex, blk.nbits, B, vcache=vc)
                 fp = B.eadd(fp, B.escale(c_d, bp))
                 bp = hmul(bp, beta_lu)
             gam_d = cp.empty((3, sz), dtype=cp.uint64)
@@ -612,10 +929,9 @@ def _eval_vec_claim_prover(cells_group: np.ndarray, pl: VecPlacement, spec):
 
 # ----------------------------------------------------------------------------- Prover & Verifier
 def _encode_stmt_bytes(statement) -> bytes:
-    from flashprove_next.transcript import canon
     if isinstance(statement, (bytes, bytearray)):
         return bytes(statement)
-    return canon(statement)
+    return _canon(statement)
 
 
 def _sync_vec_vals_from_groups(cir, groups: list[MP.GroupCommitment], placements: dict[int, VecPlacement]):
@@ -641,12 +957,14 @@ def prove_folded(
     n_group: int | None = None,
     label: bytes = b"FPN2/llm-v2",
     rng=None,
+    stream_min_n: int = 20,
 ):
-    """Prove any `zk_flat.Circuit` using the unified Folded ZK Engine (0 Phase-2 commitments,
+    """Prove any `dsl.Circuit` using the unified Folded ZK Engine (0 Phase-2 commitments,
     1 unified `multi_gkr`, 1 batched rate-1/8 coset-4 `multi_pcs`).
 
-    Returns `(proof_dict, info_dict)` where `proof_dict` contains canonical bytes payloads and exact
-    byte sizes (ready for `FPN2` fixed-size container framing).
+    Groups with `n_g >= stream_min_n` keep compact per-Vec witnesses + lazy group/weight regenerators
+    instead of holding multi-dozen-GiB `(2^n_g, 3)` host arrays, keeping peak RSS <= 24 GiB with zero
+    disk spill.
     """
     t_start = time.perf_counter()
     tr = Fpn2TranscriptAdapter(label)
@@ -655,14 +973,14 @@ def prove_folded(
 
     # 1. Compute lookup multiplicities (Phase 1)
     for name in sorted(cir.lookups):
-        Z._logup_mult(cir, cir.lookups[name])
+        Z._logup_mult(cir, cir.lookups[name], rng=rng)
 
     # Determine max group n_group once (each phase adaptively shrinks its groups to n_g <= n_group!)
     ph1 = [v for v in cir.vecs if v.phase == 1]
     if n_group is None:
         n_group = choose_group_nbits(ph1, queries=queries, min_n=10)
 
-    # 2. Pack & commit Phase-1 groups (adaptive n_g <= n_group)
+    # 2. Pack & commit Phase-1 groups (adaptive n_g <= n_group; lazy host release for large groups!)
     t_c0 = time.perf_counter()
     groups: list[MP.GroupCommitment] = []
     group_ns: list[int] = []
@@ -670,12 +988,14 @@ def prove_folded(
     ph1_lists, ph1_pl, ph1_ns = pack_phase_adaptive(ph1, n_group, queries, start_group_idx=0)
     placements.update(ph1_pl)
     root1 = []
-    vram_keep_budget = 16 << 30
+    vram_keep_budget = MP._vram_budget(engine, frac=0.35, cap_bytes=28 << 30, default_bytes=16 << 30)
     vram_kept = 0
+    deferred_activations = []
     for g_items, ng in zip(ph1_lists, ph1_ns):
-        cap_g = MP.group_data_capacity(ng, queries)
-        cells = _materialize_group_cells(g_items, cap_g)
-        grp = MP.commit_data_group(ng, cells, queries=queries, engine=engine, rng=rng)
+        grp = _commit_packed_group(
+            g_items, ng, queries=queries, engine=engine, rng=rng,
+            release_host=(ng >= stream_min_n), activations=deferred_activations,
+        )
         est_bytes = (8 << ng) * 32
         if engine is not None and hasattr(engine, "cp") and (vram_kept + est_bytes > vram_keep_budget):
             grp.release_device()
@@ -704,9 +1024,10 @@ def prove_folded(
         placements.update(r_pl)
         r_roots = []
         for g_items, ng in zip(r_lists, r_ns):
-            cap_g = MP.group_data_capacity(ng, queries)
-            cells = _materialize_group_cells(g_items, cap_g)
-            grp = MP.commit_data_group(ng, cells, queries=queries, engine=engine, rng=rng)
+            grp = _commit_packed_group(
+                g_items, ng, queries=queries, engine=engine, rng=rng,
+                release_host=(ng >= stream_min_n), activations=deferred_activations,
+            )
             est_bytes = (8 << ng) * 32
             if engine is not None and hasattr(engine, "cp") and (vram_kept + est_bytes > vram_keep_budget):
                 grp.release_device()
@@ -720,8 +1041,10 @@ def prove_folded(
         rootx.append(r_roots)
     t_commit_s = time.perf_counter() - t_c0
 
-    # Sync Vec values to exact committed (tail-blinded) cells so GKR & Sumchecks match PCS 100%
-    _sync_vec_vals_from_groups(cir, groups, placements)
+    # Now that all interactive cir.rounds have finished reading col.v / v.vals, switch Vecs to compact ext_gen
+    for act in deferred_activations:
+        act()
+    deferred_activations.clear()
 
     # 4. Plan batched GKR + sumcheck sizes/degrees BEFORE committing the tiny Mask group!
     gkr_batches = plan_unified_gkr_batches(cir, m_mask=gkr_masks, max_s=gkr_max_s)
@@ -776,9 +1099,9 @@ def prove_folded(
     placements.update(mask_pl)
     root_mask = []
     for g_items, ng in zip(mask_lists, mask_ns):
-        cap_g = MP.group_data_capacity(ng, queries)
-        cells = _materialize_group_cells(g_items, cap_g)
-        grp = MP.commit_data_group(ng, cells, queries=queries, engine=engine, rng=rng)
+        grp = _commit_packed_group(
+            g_items, ng, queries=queries, engine=engine, rng=rng, release_host=False
+        )
         est_bytes = (8 << ng) * 32
         if engine is not None and hasattr(engine, "cp") and (vram_kept + est_bytes > vram_keep_budget):
             grp.release_device()
@@ -796,7 +1119,7 @@ def prove_folded(
     # Determine GPU acceleration backend once
     sc_B = CPU
     if engine is not None and hasattr(engine, "cp"):
-        from flashprove_next import field_gpu as FG
+        from . import field_gpu as FG
         sc_B = FG.GpuBackend
 
     # 5. Batched ZK-masked FracLogUp-GKR (ZERO Phase-2 commitments; bounded VRAM across arbitrary scale!)
@@ -838,7 +1161,7 @@ def prove_folded(
                 if sc_B is not CPU:
                     val = Z._claim_value_prover(sc_B, atom, r_loc, gkr_vcache)
                 else:
-                    val = _eval_vec_claim_prover(groups[pl.group_idx].cells, pl, spec)
+                    val = _eval_vec_claim_prover(groups[pl.group_idx].get_cells(), pl, spec)
                 seen_specs[spec] = val
                 claims[pl.group_idx].add(spec, val)
                 gkr_claim_vals.append(val)
@@ -890,8 +1213,8 @@ def prove_folded(
             aux_pl = placements[gkr_aux_vec.id]
             spec_a = ("linear_idx", gkr_aux_vec.id, tuple(a_entries))
             spec_d = ("linear_idx", gkr_aux_vec.id, tuple(d_entries))
-            val_a = _eval_vec_claim_prover(groups[aux_pl.group_idx].cells, aux_pl, spec_a)
-            val_d = _eval_vec_claim_prover(groups[aux_pl.group_idx].cells, aux_pl, spec_d)
+            val_a = _eval_vec_claim_prover(groups[aux_pl.group_idx].get_cells(), aux_pl, spec_a)
+            val_d = _eval_vec_claim_prover(groups[aux_pl.group_idx].get_cells(), aux_pl, spec_d)
             claims[aux_pl.group_idx].add(spec_a, val_a)
             claims[aux_pl.group_idx].add(spec_d, val_d)
             gkr_claim_vals.append(val_a)
@@ -952,7 +1275,7 @@ def prove_folded(
             for a in atoms:
                 spec = ("sh", a.vec.id, tuple(a.local_point(r)), a.shift) if a.shift else ("pt", a.vec.id, tuple(a.local_point(r)))
                 pl = placements[a.vec.id]
-                val = _eval_vec_claim_prover(groups[pl.group_idx].cells, pl, spec)
+                val = _eval_vec_claim_prover(groups[pl.group_idx].get_cells(), pl, spec)
                 cvals.append(val)
                 claims[pl.group_idx].add(spec, val)
 
@@ -985,17 +1308,13 @@ def prove_folded(
     pcs_lay = MP.MultiPcsLayout(n=n_max, n_groups=n_groups, queries=queries, group_ns=tuple(group_ns))
     weights = []
     group_claims = []
-    eq_cache = {}
-    for gi in range(n_groups):
-        cl = claims[gi]
-        ng = group_ns[gi]
+
+    def _build_weight_for_group(gi: int, ng: int, items_tuple, mus_tuple, eng):
         glen = 1 << ng
-        tr.absorb_bytes(struct.pack("<I", len(cl.items)))
-        mus = [tr.squeeze_fp3() for _ in range(len(cl.items))]
-        if sc_B is not CPU and ng >= 16:
+        if sc_B is not CPU and eng is not None and hasattr(eng, "cp") and ng >= 16:
             W_d = sc_B.zeros_e(glen)
-            y_g = ZERO
-            for spec, val, mu in zip(cl.items, cl.vals, mus):
+            eq_cache = {}
+            for spec, mu in zip(items_tuple, mus_tuple):
                 pl = placements[spec[1]]
                 assert pl.group_idx == gi
                 sz = 1 << pl.nbits
@@ -1013,28 +1332,51 @@ def prove_folded(
                     lw_h = _claim_weight_table(spec, pl.nbits)
                     lw_d = sc_B.asarray(np.ascontiguousarray(lw_h.T, dtype=np.uint64))
                 sc_B.eaxpy_(W_d[:, pl.offset:pl.offset + sz], lw_d, mu)
-                y_g = hadd(y_g, hmul(mu, val))
-            W_g = np.ascontiguousarray(sc_B.tonumpy(W_d).T, dtype=np.uint64)
+            eq_cache.clear()
+            out_dev = eng.cp.ascontiguousarray(W_d.T, dtype=eng.cp.uint64)
             del W_d
-        else:
-            W_g = np.zeros((glen, 3), dtype=np.uint64)
-            y_g = ZERO
-            for spec, val, mu in zip(cl.items, cl.vals, mus):
-                pl = placements[spec[1]]
-                assert pl.group_idx == gi
-                lw = _claim_weight_table(spec, pl.nbits)
-                scaled = MP._fp3_mul_scalar_host(lw, mu)
-                sz = 1 << pl.nbits
-                W_g[pl.offset:pl.offset + sz] = MP._fp3_add_dev(None, W_g[pl.offset:pl.offset + sz], scaled)
-                y_g = hadd(y_g, hmul(mu, val))
-        weights.append(W_g)
+            return out_dev
+        W_g = np.zeros((glen, 3), dtype=np.uint64)
+        for spec, mu in zip(items_tuple, mus_tuple):
+            pl = placements[spec[1]]
+            assert pl.group_idx == gi
+            lw = _claim_weight_table(spec, pl.nbits)
+            scaled = MP._fp3_mul_scalar_host(lw, mu)
+            sz = 1 << pl.nbits
+            W_g[pl.offset:pl.offset + sz] = MP._fp3_add_dev(None, W_g[pl.offset:pl.offset + sz], scaled)
+        return W_g
+
+    for gi in range(n_groups):
+        cl = claims[gi]
+        ng = group_ns[gi]
+        tr.absorb_bytes(struct.pack("<I", len(cl.items)))
+        mus = [tr.squeeze_fp3() for _ in range(len(cl.items))]
+        y_g = ZERO
+        for val, mu in zip(cl.vals, mus):
+            y_g = hadd(y_g, hmul(mu, val))
         group_claims.append(y_g)
-    eq_cache.clear()
+        items_t = tuple(cl.items)
+        mus_t = tuple(mus)
+        if ng >= stream_min_n:
+            # Lazy per-group weight builder: builds W_g on GPU on demand (0 GiB host RAM for 53 GiB weights!)
+            weights.append(lambda eng, _gi=gi, _ng=ng, _it=items_t, _mu=mus_t: _build_weight_for_group(_gi, _ng, _it, _mu, eng))
+        else:
+            W_g = _build_weight_for_group(gi, ng, items_t, mus_t, engine if (sc_B is not CPU) else None)
+            if engine is not None and hasattr(engine, "cp") and not isinstance(W_g, np.ndarray):
+                W_g = np.ascontiguousarray(CE._host(engine, W_g), dtype=np.uint64)
+            weights.append(W_g)
 
     if n_max >= 24 and engine is not None and hasattr(engine, "cp"):
-        for grp in groups:
-            grp.release_device()
-        engine.cp.get_default_memory_pool().free_all_blocks()
+        # Only release large cached group codewords if free VRAM is below Step-A/B headroom (24 GiB)
+        need_headroom = 24 << 30
+        free_b = engine.cp.cuda.runtime.memGetInfo()[0]
+        if free_b < need_headroom:
+            for grp in reversed(groups):
+                if grp.code_dev is not None and grp.n >= 24:
+                    grp.release_device()
+                    engine.cp.get_default_memory_pool().free_all_blocks()
+                    if engine.cp.cuda.runtime.memGetInfo()[0] >= need_headroom:
+                        break
 
     pcs_proof_bytes = MP.prove_multi_open(
         pcs_lay, groups, weights, group_claims, tr.tr, engine=engine, rng=rng,
@@ -1090,6 +1432,10 @@ def prove_folded(
 def _prove_gkr_on_packed_leaves(layout: MG.MultiGkrLayout, leaves: np.ndarray, transcript: Fpn2Transcript, *,
                                 libra_coeffs, mask_a, mask_d, engine=None):
     """Run `multi_gkr` on an already-packed `(2^s, 6)` leaf array (aligned blocks + cancelling mask pairs)."""
+    rdv = CE.active_rendezvous()
+    if rdv is not None:
+        key = ("gkr", layout.s, layout.m_mask, tuple(np.shape(leaves)), CE._array_key(leaves)[1])
+        return rdv.call("gkr_prove", key, (layout, leaves, transcript, libra_coeffs, mask_a, mask_d, engine))
     s = layout.s
     use_dev = engine is not None and hasattr(engine, "cp")
     if use_dev:
@@ -1151,16 +1497,16 @@ def _prove_gkr_on_packed_leaves(layout: MG.MultiGkrLayout, leaves: np.ndarray, t
         lam = transcript.squeeze_fp3()
 
         child_layer = tree[s - k - 1]
-        eq_host = MG._eq_table_host(pt)
         if use_dev:
             cp = engine.cp
-            w_col = engine.dev(eq_host)
+            from . import field_gpu as FG
+            w_col = cp.ascontiguousarray(FG.GpuBackend.eq_table(list(pt)).T, dtype=cp.uint64)
             nl_col = cp.ascontiguousarray(child_layer[0::2, :3])
             dl_col = cp.ascontiguousarray(child_layer[0::2, 3:])
             nr_col = cp.ascontiguousarray(child_layer[1::2, :3])
             dr_col = cp.ascontiguousarray(child_layer[1::2, 3:])
         else:
-            w_col = eq_host
+            w_col = MG._eq_table_host(pt)
             nl_col = np.ascontiguousarray(child_layer[0::2, :3])
             dl_col = np.ascontiguousarray(child_layer[0::2, 3:])
             nr_col = np.ascontiguousarray(child_layer[1::2, :3])
@@ -1213,6 +1559,11 @@ def _prove_gkr_on_packed_leaves(layout: MG.MultiGkrLayout, leaves: np.ndarray, t
 
 def _sumcheck_prove_fpn2(B, total, nv, D, tables, mask_coef, rho, tr: Fpn2Transcript):
     """Exact Libra-masked sumcheck prover absorbing raw canonical Fp3 bytes into `Fpn2Transcript`."""
+    rdv = CE.active_rendezvous()
+    if rdv is not None:
+        terms_b, keys_b, sig = _sc_structure(total, tables, nv, D)
+        return rdv.call("sumcheck", ("sumcheck", getattr(B, "name", "?"), sig),
+                        (B, terms_b, keys_b, nv, D, tables, mask_coef, rho, tr))
     terms = Z._sc_terms(total)
     fused = Z._sc_fused(B, D, terms)
     cur_tabs = dict(tables)
@@ -1233,6 +1584,352 @@ def _sumcheck_prove_fpn2(B, total, nv, D, tables, mask_coef, rho, tr: Fpn2Transc
         pre = hadd(pre, Z._gi(mask_coef, i, D, a))
         cur_tabs = {k: Z._fold_block(B, ent, a) for k, ent in cur_tabs.items()}
     return bytes(msgs_raw), r
+
+
+# ----------------------------------------------------------------------------- C4 batched GKR & sumcheck
+def _sc_structure(total, tables, nv, D):
+    """Request-independent structure of a symbolic sumcheck: terms as (coeff, [(table_idx, power)]), the
+    ordered table keys, and a static signature (table offsets/lengths and factor powers) used to match
+    requests that can share one batched round evaluation."""
+    keys, index = [], {}
+    terms = []
+    for c, f in Z._sc_terms(total):
+        fac = []
+        for k, p in f:
+            if k not in index:
+                index[k] = len(keys)
+                keys.append(k)
+            fac.append((index[k], int(p)))
+        terms.append((c, fac))
+    shapes = tuple((int(tables[k][0]), int(tables[k][1].shape[1])) for k in keys)
+    sig = (int(nv), int(D), shapes, tuple(tuple(f) for _c, f in terms))
+    return terms, keys, sig
+
+
+def _stacked_support(ents):
+    lo, hi = None, None
+    for off, arr in ents:
+        n = arr.shape[2]
+        if lo is None:
+            lo, hi = off, off + n
+        else:
+            lo, hi = max(lo, off), min(hi, off + n)
+            if lo >= hi:
+                return None
+    return lo, hi
+
+
+def _limbs1(arr):
+    return arr[:, 0], arr[:, 1], arr[:, 2]
+
+
+def _sc_round_vals_batch(xp, Bk, terms_all, stacked, D, h):
+    """Round samples X = 0..D of B stacked symbolic sumchecks (one vectorized pass over the whole batch)."""
+    nb = len(terms_all)
+    vals = [[ZERO] * (D + 1) for _ in range(nb)]
+    struct_terms = terms_all[0]
+    fused = (xp is not np and hasattr(Bk, "sc_round") and D <= 15
+             and all(len(f) <= 8 and all(p <= 15 for _, p in f) for _, f in struct_terms))
+    fused_specs = []
+    ops = CE._base_ops(xp)
+    for ti, (_c0, f) in enumerate(struct_terms):
+        if not f:
+            for b in range(nb):
+                c = terms_all[b][ti][0]
+                for X in range(D + 1):
+                    vals[b][X] = hadd(vals[b][X], hmul(c, (h % P, 0, 0)))
+            continue
+        ents = [stacked[k] for k, _ in f]
+        sup = _stacked_support(ents)
+        if sup is None:
+            continue
+        lo, hi = sup
+        if fused:
+            fused_specs.append((ti, f, lo, (hi - lo) // 2))
+            continue
+        los, dds = [], []
+        for k, _p in f:
+            off, arr = stacked[k]
+            sl = arr[:, :, lo - off:hi - off]
+            l0 = _limbs1(sl[:, :, 0::2])
+            los.append(l0)
+            dds.append(CE._e_sub(ops, _limbs1(sl[:, :, 1::2]), l0))
+        cur = list(los)
+        for X in range(D + 1):
+            prod = None
+            for (_k, p), t in zip(f, cur):
+                t2 = t if p == 1 else CE._e_pow(ops, t, p)
+                prod = t2 if prod is None else CE._e_mul(ops, prod, t2)
+            sums = CE.segmented_esum(xp, prod)
+            for b in range(nb):
+                vals[b][X] = hadd(vals[b][X], hmul(terms_all[b][ti][0], sums[b]))
+            if X < D:
+                cur = [CE._e_add(ops, t, d) for t, d in zip(cur, dds)]
+    if fused and fused_specs:
+        for b, v in enumerate(_sc_round_fused_segmented_fast(terms_all, stacked, fused_specs, D)):
+            vals[b] = [hadd(x, y) for x, y in zip(vals[b], v)]
+    return vals
+
+
+def _sc_round_fused_segmented_fast(terms_all, stacked, specs, D):
+    """Vectorized O(n_terms) descriptor build + ONE `sc_multi` launch across all B requests (ZERO per-b CuPy views)."""
+    from . import field_gpu as FG
+    cp = FG.cp
+    nb = len(terms_all)
+    m = len(specs)
+    desc0 = np.zeros((m, 24), dtype=np.uint64)
+    b_strides = np.zeros((m, 8), dtype=np.uint64)
+    nbl0 = np.empty(m, dtype=np.int64)
+    tis = np.empty(m, dtype=np.int64)
+    for q, (ti, f, lo, npairs) in enumerate(specs):
+        tis[q] = ti
+        row = desc0[q]
+        pws = 0
+        for fi, (k, pw) in enumerate(f):
+            off, arr = stacked[k]
+            row[fi] = np.uint64(arr.data.ptr + 8 * (lo - off))
+            row[8 + fi] = np.uint64(arr.shape[2])
+            b_strides[q, fi] = np.uint64(arr.strides[0])
+            pws |= pw << (4 * fi)
+        row[16] = pws
+        row[17] = len(f)
+        row[18] = npairs
+        nbl0[q] = min(max(1, (npairs + FG.SC_TH - 1) // FG.SC_TH), 512)
+    desc = np.broadcast_to(desc0[None, :, :], (nb, m, 24)).copy()
+    if nb > 1:
+        b_idx = np.arange(nb, dtype=np.uint64)[:, None, None]
+        desc[:, :, :8] += b_idx * b_strides[None, :, :]
+    for b in range(nb):
+        tb = terms_all[b]
+        for q in range(m):
+            c = tb[int(tis[q])][0]
+            desc[b, q, 19] = c[0] % P
+            desc[b, q, 20] = c[1] % P
+            desc[b, q, 21] = c[2] % P
+    nj = nb * m
+    nbl = np.tile(nbl0, nb)
+    offs = np.concatenate([[0], np.cumsum(nbl)[:-1]])
+    desc_f = desc.reshape(nj, 24)
+    desc_f[:, 22] = offs.astype(np.uint64)
+    desc_f[:, 23] = nbl.astype(np.uint64)
+    tot = int(nbl.sum())
+    bjob = np.repeat(np.arange(nj, dtype=np.int32), nbl)
+    part = cp.empty((tot, D + 1, 3), dtype=cp.uint64)
+    FG._k_scm((tot,), (FG.SC_TH,), (cp.asarray(desc_f), cp.asarray(bjob), np.int32(D), part))
+    part = part.reshape(nb, tot // nb, D + 1, 3)
+    r = cp.stack([FG._sum(part[:, :, :, l], axis=1) for l in range(3)], axis=-1).get()
+    return [[(int(r[b, X, 0]), int(r[b, X, 1]), int(r[b, X, 2])) for X in range(D + 1)] for b in range(nb)]
+
+
+def _expand2_batch(xp, ent):
+    off, arr = ent
+    if arr.shape[2] >= 2:
+        return ent
+    z = xp.zeros((arr.shape[0], 3, 2), dtype=np.uint64)
+    z[:, :, off & 1] = arr[:, :, 0]
+    return [off & ~1, z]
+
+
+def _fold_block_batch(xp, ent, rs, Bk=None):
+    off, arr = ent
+    if arr.shape[2] >= 2:
+        if xp is not np and Bk is not None and hasattr(Bk, "fold_batch"):
+            return [off >> 1, Bk.fold_batch(arr, rs)]
+        ops = CE._base_ops(xp)
+        lo, hi = _limbs1(arr[:, :, 0::2]), _limbs1(arr[:, :, 1::2])
+        A = CE._per_b_const(xp, rs, 2)
+        out = CE._e_add(ops, lo, CE._e_mul(ops, A, CE._e_sub(ops, hi, lo)))
+        return [off >> 1, xp.ascontiguousarray(xp.stack(out, axis=1))]
+    ops = CE._base_ops(xp)
+    sel = rs if off & 1 else [hsub(ONE, a) for a in rs]
+    out = CE._e_mul(ops, _limbs1(arr), CE._per_b_const(xp, sel, 2))
+    return [off >> 1, xp.ascontiguousarray(xp.stack(out, axis=1))]
+
+
+@CE.batched_op("sumcheck")
+def _exec_sumcheck_batch(_engine, payloads):
+    """Libra-masked symbolic sumchecks of B requests: every round evaluates and folds all B instances in
+    one vectorized pass while each request squeezes its own challenge from its own transcript."""
+    Bk = payloads[0][0]
+    xp = getattr(Bk, "xp", np)
+    nv, D = payloads[0][3], payloads[0][4]
+    if len(payloads) > 1 and xp is not np:
+        budget = CE._batch_budget_bytes(_engine)
+        if budget is None:
+            free, _ = xp.cuda.runtime.memGetInfo()
+            budget = int((free + xp.get_default_memory_pool().free_bytes()) * 0.4)
+        per = 3 * sum(int(t[1].size) * 8 for t in payloads[0][5].values())
+        if per * len(payloads) > budget:
+            width = max(1, budget // max(1, per))
+            return [r for i in range(0, len(payloads), width)
+                    for r in _exec_sumcheck_batch(_engine, payloads[i:i + width])]
+    terms_all = [p[1] for p in payloads]
+    keys_all = [p[2] for p in payloads]
+    stacked = []
+    for i in range(len(keys_all[0])):
+        off = payloads[0][5][keys_all[0][i]][0]
+        if len(payloads) == 1:
+            stacked.append([off, xp.asarray(payloads[0][5][keys_all[0][i]][1], dtype=np.uint64)[None]])
+        else:
+            stacked.append([off, xp.stack([xp.asarray(p[5][keys[i]][1], dtype=np.uint64)
+                                           for p, keys in zip(payloads, keys_all)])])
+    return _sumcheck_core(xp, Bk, terms_all, stacked, nv, D, [(p[6], p[7], p[8]) for p in payloads])
+
+
+def _sumcheck_core(xp, Bk, terms_all, stacked, nv, D, tails):
+    """Libra-masked sumcheck rounds over already stacked `(B, 3, n)` tables; `tails[b] = (mask_coef, rho, tr)`."""
+    nb = len(tails)
+    msgs = [bytearray() for _ in range(nb)]
+    rs = [[] for _ in range(nb)]
+    pre = [ZERO] * nb
+    for i in range(nv):
+        stacked = [_expand2_batch(xp, e) for e in stacked]
+        h = 1 << (nv - i - 1)
+        vals = _sc_round_vals_batch(xp, Bk, terms_all, stacked, D, h)
+        a_round = []
+        for b, (coef, rho, tr) in enumerate(tails):
+            mvals = Z._mask_round(coef, i, nv, D, pre[b], rho)
+            raw = enc3s([hadd(vals[b][t], mvals[t]) for t in range(D + 1)])
+            msgs[b] += raw
+            tr.absorb_bytes(raw)
+            a = tr.squeeze_fp3()
+            rs[b].append(a)
+            pre[b] = hadd(pre[b], Z._gi(coef, i, D, a))
+            a_round.append(a)
+        if xp is not np and hasattr(Bk, "fold_multi"):
+            big = [j for j, e in enumerate(stacked) if e[1].shape[2] >= 2]
+            folded = Bk.fold_multi([stacked[j][1] for j in big], a_round)
+            nxt = list(stacked)
+            for j, arr in zip(big, folded):
+                nxt[j] = [stacked[j][0] >> 1, arr]
+            for j, e in enumerate(stacked):
+                if e[1].shape[2] < 2:
+                    nxt[j] = _fold_block_batch(xp, e, a_round, Bk)
+            stacked = nxt
+        else:
+            stacked = [_fold_block_batch(xp, e, a_round, Bk) for e in stacked]
+    return [(bytes(msgs[b]), rs[b]) for b in range(nb)]
+
+
+@CE.batched_op("gkr_prove")
+def _exec_gkr_batch(_engine, payloads):
+    """Masked FracLogUp-GKR for B requests: one batched fraction-tree build and one vectorized layer-sumcheck
+    pass per round, with per-request transcripts, Libra coefficients and cancelling masks."""
+    layout = payloads[0][0]
+    engine = payloads[0][6]
+    if len(payloads) > 1:
+        budget = CE._batch_budget_bytes(engine)
+        per = (1 << layout.s) * 48 * 3
+        if budget is not None and per * len(payloads) > budget:
+            width = max(1, budget // per)
+            out_all = []
+            for i in range(0, len(payloads), width):
+                out_all.extend(_exec_gkr_batch(None, payloads[i:i + width]))
+                if engine is not None and hasattr(engine, "cp"):
+                    _gp = engine.cp.get_default_memory_pool()
+                    if _gp.free_bytes() >= (2 << 30):
+                        try:
+                            if engine.cp.cuda.runtime.memGetInfo()[0] < (16 << 30):
+                                _gp.free_all_blocks()
+                        except Exception:
+                            pass
+            return out_all
+    use_dev = engine is not None and hasattr(engine, "cp")
+    xp = engine.cp if use_dev else np
+    nb = len(payloads)
+    s = layout.s
+    if nb == 1:
+        leaves = xp.asarray(payloads[0][1], dtype=np.uint64).reshape(1, -1, 6)
+    else:
+        base = CE.stacked_base([p[1] for p in payloads]) if use_dev else None
+        leaves = base if base is not None else xp.stack([xp.asarray(p[1], dtype=np.uint64).reshape(-1, 6)
+                                                         for p in payloads])
+    tree = CE.gkr_tree_batch(engine, leaves)
+    del leaves
+    host = (lambda a: engine.cp.asnumpy(a)) if use_dev else np.asarray
+    trs = [p[2] for p in payloads]
+    libs = [p[3] for p in payloads]
+    outs = [bytearray() for _ in range(nb)]
+    root = host(tree[-1][:, 0])
+    l1 = host(tree[s - 1])
+    pts, cl_num, cl_den = [], [], []
+    for b in range(nb):
+        rr = root[b]
+        rb_ = enc3((int(rr[0]), int(rr[1]), int(rr[2]))) + enc3((int(rr[3]), int(rr[4]), int(rr[5])))
+        outs[b] += rb_
+        trs[b].absorb_bytes(rb_)
+        lb = l1[b]
+        nl0 = (int(lb[0, 0]), int(lb[0, 1]), int(lb[0, 2]))
+        dl0 = (int(lb[0, 3]), int(lb[0, 4]), int(lb[0, 5]))
+        nr0 = (int(lb[1, 0]), int(lb[1, 1]), int(lb[1, 2]))
+        dr0 = (int(lb[1, 3]), int(lb[1, 4]), int(lb[1, 5]))
+        ch0 = enc3s([nl0, dl0, nr0, dr0])
+        outs[b] += ch0
+        trs[b].absorb_bytes(ch0)
+        br0 = trs[b].squeeze_fp3()
+        pts.append([br0])
+        cl_num.append(hadd(nl0, hmul(br0, hsub(nr0, nl0))))
+        cl_den.append(hadd(dl0, hmul(br0, hsub(dr0, dl0))))
+    layer_points = [[] for _ in range(nb)]
+    layer_evals = [[] for _ in range(nb)]
+    for k in range(1, s):
+        off_l = layout.layer_libra_offset(k)
+        alphas, lams, lcs = [], [], []
+        for b in range(nb):
+            alpha = trs[b].squeeze_fp3()
+            l_coeffs = libs[b][off_l:off_l + 4 * k]
+            g_sum_bytes = enc3(MG._libra3_sum(l_coeffs, k))
+            outs[b] += g_sum_bytes
+            trs[b].absorb_bytes(g_sum_bytes)
+            lams.append(trs[b].squeeze_fp3())
+            alphas.append(alpha)
+            lcs.append(l_coeffs)
+        child = tree[s - k - 1]
+        cols = [
+            CE.eq_table_batch(xp, pts),
+            xp.ascontiguousarray(child[:, 0::2, :3]), xp.ascontiguousarray(child[:, 0::2, 3:]),
+            xp.ascontiguousarray(child[:, 1::2, :3]), xp.ascontiguousarray(child[:, 1::2, 3:]),
+        ]
+        r_k = [[] for _ in range(nb)]
+        prefix = [ZERO] * nb
+        for i in range(k):
+            if CE._has_fused(engine, xp):
+                base = CE.gkr_round_batch_fused(engine, cols, alphas)
+            else:
+                base = CE.gkr_round_batch(xp, cols, alphas)
+            ris = []
+            for b in range(nb):
+                l_vals = MG._libra3_round_vals(lcs[b], k, i, prefix[b])
+                msg = enc3s([hadd(base[b][t], hmul(lams[b], l_vals[t])) for t in range(4)])
+                outs[b] += msg
+                trs[b].absorb_bytes(msg)
+                ri = trs[b].squeeze_fp3()
+                r_k[b].append(ri)
+                prefix[b] = hadd(prefix[b], MG._libra3_eval_var(lcs[b], i, ri))
+                ris.append(ri)
+            cols = [CE.halve_batch(xp, c, ris) for c in cols]
+        fin = [host(c[:, 0]) for c in cols[1:]]
+        for b in range(nb):
+            nl, dl, nr, dr = ((int(f[b, 0]), int(f[b, 1]), int(f[b, 2])) for f in fin)
+            fin_bytes = enc3s([nl, dl, nr, dr, prefix[b]])
+            outs[b] += fin_bytes
+            trs[b].absorb_bytes(fin_bytes)
+            layer_points[b].append(r_k[b])
+            layer_evals[b].append(prefix[b])
+            br_k = trs[b].squeeze_fp3()
+            pts[b] = [br_k] + r_k[b]
+            cl_num[b] = hadd(nl, hmul(br_k, hsub(nr, nl)))
+            cl_den[b] = hadd(dl, hmul(br_k, hsub(dr, dl)))
+    del tree
+    res = []
+    for b, p in enumerate(payloads):
+        assert len(outs[b]) == layout.proof_bytes
+        res.append(MG.MultiGkrProofResult(
+            proof=bytes(outs[b]), r_gkr=pts[b], num_eval=cl_num[b], den_eval=cl_den[b],
+            layer_points=layer_points[b], layer_libra_evals=layer_evals[b],
+            libra_coeffs=p[3], mask_a=p[4], mask_d=p[5],
+        ))
+    return res
 
 
 # ----------------------------------------------------------------------------- Verifier

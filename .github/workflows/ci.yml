@@ -19,23 +19,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify Lean tags, Markdown links, Lean module/declaration counts and PDF sync
-        run: python3 scripts/check_docs_and_tags.py
+      - name: Verify Lean tags, Markdown links, Lean module/declaration counts, STATEMENTS.html and PDF sync
+        run: |
+          python3 scripts/check_docs_and_tags.py
+          python3 lean/scripts/build_statements_html.py --check
+      - name: Install matplotlib for figure check
+        run: python -m pip install --upgrade pip && pip install "matplotlib==3.11.2"
+      - name: Verify vector figure measurements & layout invariants
+        run: python3 paper/figures/gen_all_figures.py --check
       - name: Install tectonic
         uses: wtfjoke/setup-tectonic@v3
       - name: Build LaTeX & PDF with zero warnings
         shell: bash
         run: |
           set -euo pipefail
-          python3 paper/md2tex.py paper/flashprove-next.md "$RUNNER_TEMP/paper_build.tex"
-          tectonic "$RUNNER_TEMP/paper_build.tex" 2>&1 | tee "$RUNNER_TEMP/tectonic.log"
+          tectonic paper/main.tex -o "$RUNNER_TEMP" 2>&1 | tee "$RUNNER_TEMP/tectonic.log"
           if grep -E "(^warning:|^error:)" "$RUNNER_TEMP/tectonic.log"; then
             echo "FAIL: TeX warning or error in paper build"
             exit 1
           fi
 
-  cpu-verifier-and-demo:
-    name: Standalone CPU Verifier & Qwen3-0.6B Demo
+  native-cpu-accelerator:
+    name: Native C++ Goldilocks Accelerator & Field Parity
     runs-on: ubuntu-latest
     env:
       CUDA_VISIBLE_DEVICES: ""
@@ -44,19 +49,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install minimal CPU dependencies
+      - name: Install numpy
+        run: python -m pip install --upgrade pip && pip install numpy
+      - name: Check the installed wheel outside the checkout
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[tokenizers]"
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP" .
+          python -m pip install "$RUNNER_TEMP"/flashprove_next-*.whl
+          cd "$RUNNER_TEMP"
+          python -I - <<'PYTHON'
+          from importlib.metadata import version
+          from importlib.resources import files
+          from fpn_prover.runtime import full_trace_commit
+          from fpn_prover.circuit import llm_v3
+          assert version("flashprove-next") == "2.0.0"
+          kernels = files("fpn_prover.backend") / "kernels"
+          for name in ("goldilocks_ntt.cu", "host_emulation.cpp", "fp_rank.cpp"):
+              assert (kernels / name).is_file(), name
+          PYTHON
       - name: Build C++ Goldilocks CPU accelerator
-        run: python -m flashprove_next.build_ext
-      - name: Run fast CPU bundle, policy & builder constraint checks (FPN_CI_FAST=1)
-        env:
-          FPN_CI_FAST: "1"
-          FPN_OOC: "1"
-        run: python -m tests.test_fast_cpu
-      - name: Verify bundled Qwen3-0.6B proof artifacts on CPU
-        run: python demo/run_demo.py
+        run: python -m prover.fpn_prover.backend.build_ext
+      - name: Prover field (native path) vs detached reference field, decoupling guard (-W error)
+        run: |
+          python -c "from prover.fpn_prover.backend import field as f; assert f.native() is not None, 'native library did not load'"
+          FPN_NO_NATIVE=0 PYTHONPATH=prover:serve:verifier/python python -W error -m unittest tests.unit.test_prover_decoupling -v
 
   fpn2-verifiers-and-boundaries:
     name: FPN2 Rust Core, Detached Python Verifier & Audits
@@ -72,8 +87,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install numpy for backend/prover tests
-        run: python -m pip install --upgrade pip && pip install numpy
+      - name: Install test dependencies and build the native CPU accelerator
+        run: |
+          python -m pip install numpy cryptography pytest
+          python -m prover.fpn_prover.backend.build_ext
       - name: Build & test zero-dep Rust fpn-core (release + clippy)
         run: |
           cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
@@ -81,10 +98,62 @@ jobs:
           cargo build --manifest-path core/Cargo.toml --release
       - name: Test detached Python reference verifier (zero prover imports, -W error)
         run: PYTHONPATH=verifier/python python -W error -m unittest discover -s verifier/python/tests -v
-      - name: Run FPN2 Relation 2 (8 MiB, Q=72) Rust + detached Python CPU demo
+      - name: Run FPN2 Relation 2 (8 MiB, Q=128) Rust + detached Python CPU demo
         run: python demo/run_v1_relation2_demo.py
-      - name: Run circuit, IR & lowered-AIR audit tests
-        run: PYTHONPATH=prover:serve python -W error -m unittest discover -s tests/audit -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify the shipped WASM demo bundle
+        run: node core/wasm/test_demo_bundle.mjs
+      - name: Verify the bundled real Qwen3-4B (4.02B) 8 MiB FPN2 proof across Rust, WASM, and Python
+        run: python demo/verify_real_llm_bundle.py
+      - name: Run circuit, IR and lowered-AIR audits
+        env:
+          PYTHONPATH: prover:serve:verifier/python
+        run: python -W error -m pytest -q tests/audit --ignore=tests/audit/test_llm_v3_soundness_audit.py
+
+  unified-soundness:
+    name: Unified soundness (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: circuit checks
+            selector: not deletion_mutations
+            minimum: 8
+          - group: constraint deletion proofs
+            selector: deletion_mutations
+            minimum: 1
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      FPN_NO_NATIVE: "0"
+      OMP_NUM_THREADS: "2"
+      PYTHONPATH: prover:serve:verifier/python
+      AUDIT: tests/audit/test_llm_v3_soundness_audit.py
+      SELECTOR: ${{ matrix.selector }}
+      MINIMUM: ${{ matrix.minimum }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU audit dependencies
+        run: |
+          python -m pip install numpy cryptography pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Build prover accelerator and Rust verifier
+        run: |
+          python -m prover.fpn_prover.backend.build_ext
+          cargo build --manifest-path core/Cargo.toml --release
+      - name: Require and run every selected soundness check
+        run: |
+          python -W error -m pytest --collect-only -q "$AUDIT" -k "$SELECTOR" > "$RUNNER_TEMP/collected.txt"
+          cat "$RUNNER_TEMP/collected.txt"
+          test "$(grep -c '^tests/audit/.*::test_' "$RUNNER_TEMP/collected.txt")" -ge "$MINIMUM"
+          python -W error -m pytest -xq "$AUDIT" -k "$SELECTOR"
 
   fpn2-golden-vectors:
     name: FPN2 Golden Vectors (${{ matrix.group }})
@@ -115,12 +184,12 @@ jobs:
   fpn2-unit-tests:
     name: FPN2 Unit Tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         # Shards are defined in scripts/ci_unit_shards.py; every tests/unit module not named there runs in `fast`.
-        shard: [fast, relations-4-5, agentic-e2e, relation6]
+        shard: [fast, c2, c3-moe, c3-dense, c4-batch, c4-stream, welded, relations-4-5, relation4-e2e, relation6]
     env:
       CUDA_VISIBLE_DEVICES: ""
     steps:
@@ -129,8 +198,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install numpy for backend/prover tests
-        run: python -m pip install --upgrade pip && pip install numpy
+      - name: Install test dependencies and build the native CPU accelerator
+        run: |
+          python -m pip install numpy cryptography pytest
+          python -m prover.fpn_prover.backend.build_ext
+      - name: Install CPU PyTorch for unified witness construction
+        if: contains(fromJSON('["c2","c3-moe","c3-dense","c4-batch","c4-stream","welded"]'), matrix.shard)
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Build Rust fpn-verify (release)
         run: cargo build --manifest-path core/Cargo.toml --release
       - name: Run tests/unit shard (-W error, Rust cross-checks required)
@@ -141,6 +215,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install numpy for vector parity checks
+        run: python -m pip install numpy
       - name: Install elan
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none

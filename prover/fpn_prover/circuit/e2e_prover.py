@@ -28,8 +28,7 @@ forward-pass activation (BF16 word or fixed-point 1/256 quantisation of it); ``r
 extracted values by the block's reference arithmetic (width-2 norm outputs and rsqrt endpoints, the gemm
 centre / radius / box delta, slot outputs).  With extent = 1 the dense branch output is trivially v0.
 
-This module is torch-free: the real-model bench (`bench/tier2/bench_e2e_real_model.py`) feeds it hooked
-tensors converted to plain numbers, the unit tests feed it synthetic samples, so the same mapping runs in both.
+This module is torch-free: callers feed it plain numbers (the unit tests use synthetic samples).
 """
 import hashlib
 import math

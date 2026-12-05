@@ -15,7 +15,7 @@ variable vector V, exactly as the relation-4 verifier's three checks do:
 """
 from itertools import combinations, product
 
-from flashprove_next.field import P
+from prover.fpn_prover.backend.field import P
 from prover.fpn_prover.backend import folded_air as FA
 from prover.fpn_prover.circuit import lower as LW
 

@@ -134,10 +134,19 @@ def _as_bytes(payload: Any) -> bytes:
     return bytes(payload)
 
 
+def _unregister_arena(unregister: Callable[[int], int], ptr: int, arena: Any) -> None:
+    """Finalizer: ``arena`` is only an argument so the page-locked memory outlives its ``cudaHostUnregister``."""
+    try:
+        unregister(ptr)
+    except Exception:                                      # noqa: BLE001 - best effort at teardown
+        pass
+
+
 class PageStore:
     def __init__(self, layout: CaptureLayout, *, layer_group_size: int = 0, stripe: tuple[int, int] = FULL_STRIPE,
                  max_bytes: Optional[int] = None, on_evict: Optional[Callable[[bytes], None]] = None,
-                 retain_payload: bool = True, verify_payload_hash: bool = False) -> None:
+                 retain_payload: bool = True, verify_payload_hash: bool = False,
+                 defer_pretouch: bool = False) -> None:
         self.layout = layout
         self.groups: list[LayerGroup] = layout.layer_groups(layer_group_size)
         self.stripe = stripe
@@ -157,23 +166,110 @@ class PageStore:
                           deferred_evictions=0)
         self._full_page_bytes = PAGE_TOKENS * self.row_bytes
         self._buf_pool: list[Any] = []
+        # R1: one contiguous pre-touched page arena (optionally cudaHostRegister'ed once); its page views cycle through
+        # ``_pin_pool`` and are the only legal destinations of direct page DMA.
+        self._arena: Any = None
+        self._arena_ids: set[int] = set()
+        self._arena_views: list[Any] = []
+        self._pin_pool: list[Any] = []
+        self.pool_registered = False
+        self.allow_unpinned_direct = False      # CPU mock backend: host "DMA" needs no page-locking
+        self._unregister: Any = None
         if _np is not None and max_bytes is not None and max_bytes >= (2 << 30) and self._full_page_bytes > 0:
-            self._buf_pool_cap = min(8192, max(64, (max_bytes // 2) // self._full_page_bytes))
+            self._buf_pool_cap = max(64, (max_bytes // self._full_page_bytes) + 40)
         else:
             self._buf_pool_cap = min(512, max(32, (256 << 20) // self._full_page_bytes)) if _np is not None else 0
-        # Pre-touch a small pool on large GPU hosts so the very first prefill never stalls on cold mmap faults.
+        if not defer_pretouch:
+            self.pretouch_buffers(None)
+
+    def pretouch_buffers(self, executor: Any = None) -> None:
+        """Pre-allocate and contiguously `memset` (`fill(0)`) the full `max_bytes` page pool on `executor`
+        (ideally `AsyncDmaSink._copy_pool`) so Linux faults native 2 MiB Transparent Huge Pages on the
+        exact NUMA nodes of the DMA copy workers before serving starts."""
         if (
-            _np is not None
-            and retain_payload
-            and max_bytes is not None
-            and max_bytes >= (2 << 30)
-            and self._full_page_bytes >= (1 << 20)
+            _np is None
+            or not self._retain_payload
+            or self.max_bytes is None
+            or self.max_bytes < (2 << 30)
+            or self._full_page_bytes < (1 << 20)
+            or self._buf_pool
+            or self._arena is not None
         ):
-            n_warm = min(32, max(1, (max_bytes // 8) // self._full_page_bytes))
-            for _ in range(n_warm):
-                buf = _np.empty(self._full_page_bytes, dtype=_np.uint8)
-                buf[::4096] = 0
-                self._buf_pool.append(buf)
+            return
+        n_warm = self.max_bytes // self._full_page_bytes
+        if n_warm <= 0:
+            return
+        self.build_page_arena(n_warm, executor)
+
+    def build_page_arena(self, n_pages: int, executor: Any = None) -> None:
+        """Allocate ``n_pages`` full pages as ONE contiguous arena and pre-touch it on ``executor`` (NUMA-local THP
+        faulting, as before); its page views feed the pool.  One arena = one ``cudaHostRegister`` call (R1)."""
+        if _np is None or n_pages <= 0 or self._arena is not None:
+            return
+        import concurrent.futures as _cf_warm
+
+        pb = self._full_page_bytes
+        arena = _np.empty(n_pages * pb, dtype=_np.uint8)
+        views = [arena[i * pb:(i + 1) * pb] for i in range(n_pages)]
+
+        def _touch(v: Any) -> None:
+            v.fill(0)
+
+        if executor is not None:
+            list(executor.map(_touch, views))
+        else:
+            with _cf_warm.ThreadPoolExecutor(max_workers=8) as _wp:
+                list(_wp.map(_touch, views))
+        with self._lock:
+            self._arena = arena
+            self._arena_views = views
+            self._arena_ids = {id(v) for v in views}
+            self._pin_pool.extend(reversed(views))
+
+    def register_pool(self, register: Callable[[int, int], int], unregister: Callable[[int], int]) -> bool:
+        """Page-lock the arena once (``register(ptr, nbytes) -> cudaError``).  Failure is safe: direct page DMA simply
+        stays off and the legacy slab + copy path is used.  ``cudaHostUnregister`` runs at :meth:`close` / GC."""
+        import weakref
+
+        with self._lock:
+            if self._arena is None or self.pool_registered:
+                return self.pool_registered
+            arena = self._arena
+        ptr, nbytes = int(arena.ctypes.data), int(arena.nbytes)
+        try:
+            rc = register(ptr, nbytes)
+        except Exception:                                  # noqa: BLE001 - registration is an optimisation only
+            return False
+        if rc:
+            return False
+        self.pool_registered = True
+        # the finalizer keeps the arena alive until it is unregistered (never free page-locked memory first)
+        self._unregister = weakref.finalize(self, _unregister_arena, unregister, ptr, arena)
+        return True
+
+    @property
+    def direct_pages_ready(self) -> bool:
+        return (self._arena is not None and self.retain_payload and len(self.groups) == 1
+                and self.groups[0].col_lo == 0 and self.groups[0].col_hi * U16_BYTES == self.row_bytes
+                and (self.pool_registered or self.allow_unpinned_direct))
+
+    def is_pinned_buffer(self, buf: Any) -> bool:
+        """Whether ``buf`` (a stored page part) lives in the page-locked arena (``cudaMemcpyAsync``-able as is)."""
+        return self.pool_registered and _np is not None and isinstance(buf, _np.ndarray) and buf.base is self._arena
+
+    def close(self) -> None:
+        if self._unregister is not None:
+            self._unregister()
+
+    def _recycle_owned(self, buf: Any) -> None:
+        """Return an unpublished pooled buffer (e.g. a direct-DMA page that was never stored)."""
+        with self._lock:
+            self._recycle_buf(buf)
+
+    def _acquire_pinned_page(self) -> Any:
+        """A free arena page for direct DMA, or ``None`` (the caller falls back to the slab path)."""
+        with self._lock:
+            return self._pin_pool.pop() if self._pin_pool else None
 
     def _acquire_buf(self, size: int) -> Any:
         """Reuse pre-touched full-page NumPy buffers to avoid repeated mmap/munmap TLB shootdowns."""
@@ -181,15 +277,25 @@ class PageStore:
             with self._lock:
                 if self._buf_pool:
                     return self._buf_pool.pop()
+                if self._pin_pool:
+                    return self._pin_pool.pop()
             return _np.empty(size, dtype=_np.uint8)
         return _np.empty(size, dtype=_np.uint8) if _np is not None else bytearray(size)
 
     def _recycle_buf(self, buf: Any) -> None:
         # Called under the store lock after removing the part from its page.
         # Public reads always materialize immutable bytes under that same lock.
-        if (_np is not None and isinstance(buf, _np.ndarray) and buf.flags.owndata
-                and buf.dtype == _np.uint8 and buf.shape == (self._full_page_bytes,)
-                and len(self._buf_pool) < self._buf_pool_cap):
+        if id(buf) in self._arena_ids:          # arena views stay alive in ``_arena_views``: ids cannot be reused
+            self._pin_pool.append(buf)
+            return
+        if (
+            _np is not None
+            and isinstance(buf, _np.ndarray)
+            and buf.flags.owndata
+            and buf.dtype == _np.uint8
+            and buf.shape == (self._full_page_bytes,)
+            and len(self._buf_pool) < self._buf_pool_cap
+        ):
             self._buf_pool.append(buf)
 
     def _copy_into_pooled(self, buf: Any) -> Any:
@@ -372,6 +478,45 @@ class PageStore:
                 out += part[i * w:(i + 1) * w]
         return n, bytes(out)
 
+    def get_rows_view(self, block_hash: bytes) -> tuple[int, memoryview]:
+        """Zero-copy ``(ntokens, memoryview)`` when ``len(self.groups) == 1`` (caller must hold handle pin)."""
+        if len(self.groups) != 1:
+            n, b = self.get_rows(block_hash)
+            return n, memoryview(b)
+        g0 = self.groups[0]
+        pkey = (g0.layer_lo, g0.layer_hi, self.stripe)
+        with self._lock:
+            page = self._pages.get(block_hash)
+            if page is None:
+                raise PageMissingError(f"page {block_hash.hex()[:12]}.. not in store")
+            if not self.retain_payload:
+                raise PageMissingError("payload not retained (store is in count-only measurement mode)")
+            if self._verify_payload_hash:
+                self.verify_page_digests(block_hash)
+            part = page.parts.get(pkey)
+            if part is None:
+                raise PageMissingError(f"page {block_hash.hex()[:12]}.. is missing a layer-group part")
+            n = page.ntokens
+        if _np is not None and isinstance(part, _np.ndarray):
+            ro = part.view()
+            ro.flags.writeable = False
+            return n, memoryview(ro)
+        mv = memoryview(part)
+        return n, mv if mv.readonly else memoryview(bytes(part))
+
+    def get_pinned_rows_view(self, block_hash: bytes) -> tuple[int, memoryview, bool]:
+        """``(ntokens, read-only view, pinned)``: ``pinned`` means the bytes live in the page-locked arena, so a consumer
+        (e.g. the commit bridge) may ``cudaMemcpyAsync`` them H2D directly with no staging copy.  Hold a pin."""
+        n, mv = self.get_rows_view(block_hash)
+        pinned = False
+        if self.pool_registered and len(self.groups) == 1:
+            g0 = self.groups[0]
+            with self._lock:
+                page = self._pages.get(block_hash)
+                part = None if page is None else page.parts.get((g0.layer_lo, g0.layer_hi, self.stripe))
+            pinned = part is not None and self.is_pinned_buffer(part)
+        return n, mv, pinned
+
     def walk_to_root(self, tip: Optional[bytes]) -> list[bytes]:
         """Block hashes root -> ``tip`` (inclusive) by following parent links; raises if any link is gone."""
         out: list[bytes] = []
@@ -519,11 +664,14 @@ class RequestTraceHandle:
         self.poison_reason: Optional[str] = None
         self._tip: Optional[bytes] = None
         self.n_full_pages = 0
+        self.mounted_prefix_pages = 0
         self.n_tokens = 0
         self._tail_rows = None
         self._tail_tokens: list[int] = []
         self._tail_hash: Optional[bytes] = None
         self._ref: Optional["TraceRef"] = None
+        self._pending_prefix_tokens: Optional[tuple[int, ...]] = None
+        self._pending_suffix: list[tuple[bytes, tuple[int, ...]]] = []
 
     # -- state ------------------------------------------------------------------------------------------------------
     def state_bytes(self) -> int:
@@ -541,6 +689,8 @@ class RequestTraceHandle:
         if self.state in (self.OPEN, self.FINISHED):
             self.state = self.POISONED
             self.poison_reason = reason
+            self._pending_prefix_tokens = None
+            self._pending_suffix.clear()
 
     # -- prefix mounting ------------------------------------------------------------------------------------------
     def mount_prefix(self, prefix_tokens: Sequence[int]) -> int:
@@ -566,8 +716,29 @@ class RequestTraceHandle:
                 raise
             self._tip = tip
         self.n_full_pages = n
+        self.mounted_prefix_pages = n
         self.n_tokens = n * PAGE_TOKENS
         return n
+
+    def defer_mount_prefix(self, prefix_tokens: Sequence[int]) -> None:
+        """Defer mounting an intra-batch / in-flight prefix-cache hit until causal FIFO ingest in ``append``/``finish``."""
+        self._require_open()
+        if self.n_tokens or self._tip is not None or self._pending_prefix_tokens is not None:
+            raise CaptureError("defer_mount_prefix must come first")
+        if len(prefix_tokens) % PAGE_TOKENS:
+            self.poison("prefix must be whole 16-token pages")
+            raise ValueError("prefix must be whole 16-token pages")
+        self._pending_prefix_tokens = tuple(int(t) for t in prefix_tokens)
+
+    def _resolve_deferred_prefix(self, *, copy_pool: Any = None, copy_workers: int = 1) -> None:
+        if self._pending_prefix_tokens is not None:
+            ptoks = self._pending_prefix_tokens
+            pending_sfx = list(self._pending_suffix)
+            self._pending_prefix_tokens = None
+            self._pending_suffix.clear()
+            self.mount_prefix(ptoks)
+            for s_rows, s_toks in pending_sfx:
+                self.append(s_rows, s_toks, copy_pool=copy_pool, copy_workers=copy_workers)
 
     # -- appending rows ---------------------------------------------------------------------------------------------
     def _buffer_tail(self, rows: memoryview) -> None:
@@ -602,6 +773,13 @@ class RequestTraceHandle:
         if len(rows) != n_in * rb:
             self.poison("row/token count mismatch")
             raise CaptureError("rows do not match tokens")
+        if self._pending_prefix_tokens is not None:
+            if all(self.store.has(bh) for bh in block_hash_chain(self.root, self._pending_prefix_tokens)):
+                self._resolve_deferred_prefix(copy_pool=copy_pool, copy_workers=copy_workers)
+            else:
+                if n_in > 0:
+                    self._pending_suffix.append((bytes(rows), tuple(int(t) for t in tokens)))
+                return 0
         if n_in == 0:
             return 0
 
@@ -699,19 +877,21 @@ class RequestTraceHandle:
         if self.state == self.FINISHED and self._ref is not None:
             return self._ref
         self._require_open()
+        self._resolve_deferred_prefix()
         if self._tail_tokens:
             parent = self._tip if self._tip is not None else self.root
             h = partial_block_hash(parent, self._tail_tokens)
             try:
                 n = len(self._tail_tokens)
                 rows = None if self._tail_rows is None else self._tail_rows[:n * self.store.row_bytes]
-                self._write_page(h, n, rows)
+                self._write_page(h, n, rows)                         # copies (non-owned): the tail buffer is free again
                 self.store.pin(h)
             except CaptureError as e:
                 self.poison(f"{type(e).__name__}: {e}")
                 raise
             self._tail_hash = h
-            self._tail_rows = None                                  # the partial page now lives in the store
+            del rows
+            self._recycle_tail()                                    # the partial page now lives in the store
             self._tail_tokens.clear()
         self.state = self.FINISHED
         self._ref = TraceRef(self.request_id, self.root, self._tip, self.n_full_pages, self._tail_hash, self.n_tokens)
@@ -755,17 +935,58 @@ class RequestTraceHandle:
         if (offset, full_pages, tip, tail) != (ref.n_tokens, ref.n_full_pages, ref.tip, ref.tail):
             raise ValueError("incomplete capture token chain")
 
+    def iter_verified_page_views(self, token_ids: Sequence[int]) -> Iterator[tuple[bytes, int, memoryview]]:
+        """Zero-copy sibling of ``iter_verified_pages``: verifies the full 16-token cryptographic chain
+        without calling ``ndarray.tobytes()`` under the global store mutex."""
+        if self.state != self.FINISHED or self.store.stripe != FULL_STRIPE or len(token_ids) != self.n_tokens:
+            raise ValueError("expected a settled full-width trace and its forwarded token IDs")
+        ref = self.finish()
+        parent = ref.root
+        tip = tail = None
+        offset = full_pages = 0
+        hashes = self.store.walk_to_root(self._tail_hash if self._tail_hash is not None else self._tip)
+        for key in hashes:
+            count, rows_mv = self.store.get_rows_view(key)
+            if count != min(PAGE_TOKENS, ref.n_tokens - offset) or count < 1:
+                raise ValueError("invalid captured page token count")
+            if rows_mv.nbytes != count * self.store.row_bytes:
+                raise ValueError("invalid captured page size")
+            tokens = token_ids[offset:offset + count]
+            if count == PAGE_TOKENS:
+                expected = next_block_hash(parent, tokens)
+                tip = key
+                full_pages += 1
+            else:
+                expected = partial_block_hash(parent, tokens)
+                tail = key
+            if key != expected:
+                raise ValueError("invalid capture token chain")
+            yield key, count, rows_mv
+            parent = key
+            offset += count
+        if (offset, full_pages, tip, tail) != (ref.n_tokens, ref.n_full_pages, ref.tip, ref.tail):
+            raise ValueError("incomplete capture token chain")
+
     def drop(self) -> int:
         """Release pins and free every page that is no longer shared (host-RAM hygiene once the trace was consumed)."""
         tip, tail = self._tip, self._tail_hash
         self.release()
         return self.store.trim_chain(tail, tip)
 
+    def _recycle_tail(self) -> None:
+        tail, self._tail_rows = self._tail_rows, None
+        if tail is not None:
+            self.store._recycle_owned(tail)                         # keeps arena pages in the pool (R1)
+
     def release(self) -> None:
         """Drop this request's pins (pages stay cached until LRU/KV eviction)."""
         if self.state == self.RELEASED:
             return
+        # The tail buffer is deliberately NOT recycled here: release() may race a sink-thread append on another thread,
+        # and handing a buffer that is still being written to another request would corrupt it (it is GC'd instead).
         for h in (self._tip, self._tail_hash):
             if h is not None:
                 self.store.unpin(h)
+        self._pending_prefix_tokens = None
+        self._pending_suffix.clear()
         self.state = self.RELEASED

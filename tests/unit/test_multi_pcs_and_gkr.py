@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 import numpy as np
 
-from flashprove_next.field import ONE, P, ZERO, hadd, hf, hmul, hsub
+from prover.fpn_prover.backend.field import ONE, P, ZERO, hadd, hf, hmul, hsub
 from prover.fpn_prover.backend import multi_gkr as MG
 from prover.fpn_prover.backend import multi_pcs as MP
 from prover.fpn_prover.backend.fpn2 import Fpn2Transcript, enc3
@@ -268,7 +268,7 @@ class TestMultiGkr(unittest.TestCase):
     def test_gkr_layer0_denominator_quotient_is_blinded_counterexample(self):
         """Regression for layer-0 denominator blinding: minimal counterexample `0/x` on left half vs `(0,1)` on right.
         With independent denominator blinders (0, d_L)/(0, d_R), published `dl0 / dr0` MUST NOT equal `x`."""
-        from flashprove_next.field import hinv
+        from prover.fpn_prover.backend.field import hinv
         from prover.fpn_prover.backend.fpn2 import dec3
 
         layout = MG.MultiGkrLayout(s=4, m_mask=2)

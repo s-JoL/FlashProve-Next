@@ -103,31 +103,18 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(QuantBlockScale("fp32", 128, 128).block_elems, 16384)
 
     def test_bf16_fp32acc_is_pinned_to_certified_constants(self) -> None:
-        src = (ROOT / "flashprove_next" / "certified.py")
-        if not src.exists():
-            self.skipTest("certified.py not present")
-        text = src.read_text(encoding="utf-8")
-
-        def frac_log2(name: str) -> int:
-            m = re.search(rf"^\s+{name}: Fraction = Fraction\(1, 1 << (\d+)\)", text, re.M)
-            self.assertIsNotNone(m, name)
-            return -int(m.group(1))
-
-        def integer(name: str) -> int:
-            m = re.search(rf"^\s+{name}: int = (-?\d+)", text, re.M)
-            self.assertIsNotNone(m, name)
-            return int(m.group(1))
-
+        # specs/06 §1.2 ``R32`` (the retired v1 ``certified.Contract``): u_store = u_P = 2^-8, u_acc = 2^-24,
+        # u_elem = 2^-21, h(n) = ceil(n/16) + 64, FlashAttention key tile B_c = 64, 8 split-KV steps, eta = 2^-126.
         c = get_contract("bf16_fp32acc")
-        self.assertEqual(c.store_u_log2, frac_log2("u_store"))
-        self.assertEqual(c.accum_u_log2, frac_log2("u_acc"))
-        self.assertEqual(c.elem_u_log2, frac_log2("u_elem"))
-        self.assertEqual(c.p_u_log2, frac_log2("u_P"))
-        self.assertEqual(c.depth_div, integer("h_div"))
-        self.assertEqual(c.depth_add, integer("h_add"))
-        self.assertEqual(c.attn_key_tile, integer("B_c"))
-        self.assertEqual(c.split_kv_max, integer("split_steps"))
-        self.assertEqual(c.eta_log2, integer("eta_log2"))
+        self.assertEqual(c.store_u_log2, -8)
+        self.assertEqual(c.accum_u_log2, -24)
+        self.assertEqual(c.elem_u_log2, -21)
+        self.assertEqual(c.p_u_log2, -8)
+        self.assertEqual(c.depth_div, 16)
+        self.assertEqual(c.depth_add, 64)
+        self.assertEqual(c.attn_key_tile, 64)
+        self.assertEqual(c.split_kv_max, 8)
+        self.assertEqual(c.eta_log2, -126)
         self.assertEqual(c.depth(4096), 4096 // 16 + 64)
 
     def test_builtin_contract_calibration_is_honest(self) -> None:
@@ -258,7 +245,8 @@ class BudgetTests(unittest.TestCase):
 
     def test_accepts_home_cache_default(self) -> None:
         b = ResourceBudget()
-        self.assertTrue(str(b.spill_path).endswith(os.path.join(".cache", "fpn-spill")))
+        # the default resolves symlinks (a host may point ~/.cache/fpn-spill at a data disk)
+        self.assertEqual(b.spill_path, Path(os.path.realpath(os.path.expanduser(os.path.join("~", ".cache", "fpn-spill")))))
 
     def test_tmp_symlink_cannot_smuggle_spill_dir(self) -> None:
         with tempfile.TemporaryDirectory(dir=str(Path.home())) as d:
@@ -2092,3 +2080,26 @@ class TestDeferredTokensAndBoundedRetention(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "requires PyTorch")
+def test_flashinfer_decode_attention_sinks_applied_exactly():
+    """With capture on (XQA off) FlashInfer's LSE-returning decode kernel ignores attention sinks (measured on
+    gpt-oss-20b); the capture hook re-applies them in place.  o_keys * sigmoid(lse_keys - sink) and
+    logaddexp(lse_keys, sink) must equal brute-force sink attention (sink logit in the softmax denominator)."""
+    import torch
+    from fpn_serve.engines.vllm import capture_plugin as CPL
+    g = torch.Generator().manual_seed(5)
+    N, H, J, D = 7, 4, 11, 16
+    s = torch.randn((N, H, J), generator=g, dtype=torch.float64) * 2.0
+    v = torch.randn((J, H, D), generator=g, dtype=torch.float64)
+    sinks = torch.randn((H,), generator=g, dtype=torch.float64) * 2.0 + 1.0
+    lse_keys = torch.logsumexp(s, dim=-1)                                          # (N, H)
+    o_keys = torch.einsum("nhj,jhd->nhd", torch.softmax(s, dim=-1), v)
+    full = torch.cat([s, sinks[None, :, None].expand(N, H, 1)], dim=-1)          # sink as an extra logit, no value
+    p = torch.softmax(full, dim=-1)[..., :J]
+    o_ref = torch.einsum("nhj,jhd->nhd", p, v)
+    out = o_keys.clone()
+    lse_tot = CPL.apply_attention_sinks_(out, lse_keys.transpose(0, 1), sinks)
+    assert torch.allclose(out, o_ref, atol=1e-6)
+    assert torch.allclose(lse_tot.transpose(0, 1).double(), torch.logsumexp(full, dim=-1), atol=1e-5)

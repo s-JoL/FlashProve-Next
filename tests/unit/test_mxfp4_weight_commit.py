@@ -24,7 +24,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from flashprove_next.field import P
+from fpn_prover.backend.field import P
 from fpn_prover.backend import cuda_engine as CE
 from fpn_prover.backend import folded_vec as FV
 from fpn_prover.backend import folded_vec_bound as FB

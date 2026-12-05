@@ -5,12 +5,12 @@
 Usage:
     python scripts/ci_unit_shards.py --list            # print the shard -> module assignment
     python scripts/ci_unit_shards.py <shard>           # run one shard
-    python scripts/ci_unit_shards.py all               # run every module (same set as `unittest discover`)
+    python scripts/ci_unit_shards.py all               # run every module
 
 Every `tests/unit/test_*.py` module belongs to exactly one shard: the slow modules are named below and
 every other module, including any added later, falls into `fast`.  A named module that no longer exists
 is an error, so a rename cannot drop a suite from CI silently.  Each module runs in its own interpreter
-with `-W error` and the same `PYTHONPATH` as a plain `unittest discover -s tests/unit` run.
+under pytest with `-W error`, including standalone tests and unittest cases.
 """
 from __future__ import annotations
 
@@ -27,8 +27,14 @@ PYTHONPATH = ("prover", "serve", "verifier/python")
 
 # Slow modules only; everything else is `fast`.
 SLOW_SHARDS: dict[str, tuple[str, ...]] = {
+    "c2": ("test_c2_api_and_pagestore_v3",),
+    "c3-moe": ("test_c3_moe_all_experts_and_deadcode",),
+    "c3-dense": ("test_c3_dense_families_and_zerodup_vram",),
+    "c4-batch": ("test_c4_batch_correctness",),
+    "c4-stream": ("test_c4_batch_streaming_and_soundness_budget",),
+    "welded": ("test_llm_v3_welded_e2e",),
     "relation6": ("test_relation6_vec_bound_zk",),
-    "agentic-e2e": ("test_m3_2_agentic_and_dsa", "test_e2e_real_model_and_zk"),
+    "relation4-e2e": ("test_e2e_real_model_and_zk",),
     "relations-4-5": (
         "test_weight_commit_and_vec_zk",
         "test_relation4_air_and_wbforge",
@@ -59,7 +65,7 @@ def run_module(module: str) -> tuple[int, float]:
     env["PYTHONPATH"] = os.pathsep.join(paths)
     t0 = time.monotonic()
     rc = subprocess.run(
-        [sys.executable, "-W", "error", "-m", "unittest", "discover", "-s", "tests/unit", "-p", f"{module}.py"],
+        [sys.executable, "-W", "error", "-m", "pytest", "-q", f"tests/unit/{module}.py"],
         cwd=ROOT,
         env=env,
     ).returncode

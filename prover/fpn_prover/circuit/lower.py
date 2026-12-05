@@ -89,7 +89,7 @@ import struct
 import threading
 from dataclasses import dataclass, field, replace
 
-from flashprove_next.field import P, hf
+from ..backend.field import P, hf
 
 from ..backend import folded_air as FA
 from ..backend import zk_lookup as ZL

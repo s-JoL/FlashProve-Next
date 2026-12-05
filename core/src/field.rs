@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Goldilocks field `F_p`, `p = 2^64 - 2^32 + 1`, and the cubic extension `E = F_p[u]/(u^3 - 2)`.
 //!
-//! Bit-exact with `flashprove_next/field.py` (`hmul`, `hinv`, `hpow`, `lagrange_eval`, `eq_pt`).
+//! Bit-exact with `prover/fpn_prover/backend/field.py` (`hmul`, `hinv`, `hpow`, `lagrange_eval`, `eq_pt`).
 
 // Explicit, auditable method names (`a.mul(b)`) mirror field.py; operator traits are deliberately not used.
 #![allow(clippy::should_implement_trait)]
@@ -16,15 +16,40 @@ pub struct Fp(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonCanonical;
 
+/// Exact division-free Goldilocks reduction of `lo + 2^64 * hi` modulo `P = 2^64 - 2^32 + 1`
+/// for arbitrary `(lo, hi) in [0, 2^64)^2` (zero `u128` ops -> zero `__udivti3`/`__multi3` in WASM32!).
+#[inline(always)]
+const fn reduce128_pair(lo: u64, hi: u64) -> u64 {
+    const EPS: u64 = 0xFFFF_FFFF; // 2^32 - 1 == 2^64 - P
+    let hi_lo = hi & EPS;
+    let hi_hi = hi >> 32;
+    let (mut t0, borrow) = lo.overflowing_sub(hi_hi);
+    if borrow {
+        t0 = t0.wrapping_sub(EPS);
+    }
+    let adj = (hi_lo << 32) - hi_lo;
+    let (mut t1, carry) = t0.overflowing_add(adj);
+    if carry {
+        t1 = t1.wrapping_add(EPS);
+    }
+    if t1 >= P {
+        t1 - P
+    } else {
+        t1
+    }
+}
+
 impl Fp {
     pub const ZERO: Fp = Fp(0);
     pub const ONE: Fp = Fp(1);
 
     /// Reduces any `u64` modulo `P`.
+    #[inline(always)]
     pub const fn new(x: u64) -> Fp {
         Fp(if x >= P { x - P } else { x })
     }
     /// Accepts only canonical values `< P`.
+    #[inline(always)]
     pub fn from_canonical(x: u64) -> Result<Fp, NonCanonical> {
         if x < P {
             Ok(Fp(x))
@@ -32,32 +57,49 @@ impl Fp {
             Err(NonCanonical)
         }
     }
+    #[inline(always)]
     pub fn from_u128(x: u128) -> Fp {
-        Fp((x % (P as u128)) as u64)
+        Fp(reduce128_pair(x as u64, (x >> 64) as u64))
     }
+    #[inline(always)]
     pub const fn value(self) -> u64 {
         self.0
     }
+    #[inline(always)]
     pub fn add(self, o: Fp) -> Fp {
-        let s = self.0 as u128 + o.0 as u128;
-        Fp(if s >= P as u128 {
-            (s - P as u128) as u64
-        } else {
-            s as u64
-        })
+        let (s, carry) = self.0.overflowing_add(o.0);
+        let r = if carry { s.wrapping_add(0xFFFF_FFFF) } else { s };
+        Fp(if r >= P { r - P } else { r })
     }
+    #[inline(always)]
     pub fn sub(self, o: Fp) -> Fp {
-        if self.0 >= o.0 {
-            Fp(self.0 - o.0)
+        let (d, borrow) = self.0.overflowing_sub(o.0);
+        Fp(if borrow { d.wrapping_sub(0xFFFF_FFFF) } else { d })
+    }
+    #[inline(always)]
+    pub fn neg(self) -> Fp {
+        if self.0 == 0 {
+            Fp::ZERO
         } else {
-            Fp((self.0 as u128 + P as u128 - o.0 as u128) as u64)
+            Fp(P - self.0)
         }
     }
-    pub fn neg(self) -> Fp {
-        Fp::ZERO.sub(self)
-    }
+    #[inline(always)]
     pub fn mul(self, o: Fp) -> Fp {
-        Fp(((self.0 as u128 * o.0 as u128) % P as u128) as u64)
+        let a = self.0;
+        let b = o.0;
+        let a0 = a & 0xFFFF_FFFF;
+        let a1 = a >> 32;
+        let b0 = b & 0xFFFF_FFFF;
+        let b1 = b >> 32;
+        let p0 = a0 * b0;
+        let p1 = a0 * b1;
+        let p2 = a1 * b0;
+        let p3 = a1 * b1;
+        let (mid, c_mid) = p1.overflowing_add(p2);
+        let (lo, c_lo) = p0.overflowing_add(mid << 32);
+        let hi = p3 + (mid >> 32) + ((c_mid as u64) << 32) + (c_lo as u64);
+        Fp(reduce128_pair(lo, hi))
     }
     pub fn square(self) -> Fp {
         self.mul(self)
@@ -126,13 +168,19 @@ impl Fp3 {
     pub fn scale(self, c: Fp) -> Fp3 {
         Fp3([self.0[0].mul(c), self.0[1].mul(c), self.0[2].mul(c)])
     }
+    #[inline(always)]
     pub fn mul(self, o: Fp3) -> Fp3 {
         let [a0, a1, a2] = self.0;
         let [b0, b1, b2] = o.0;
-        let two = Fp::new(2);
-        let c0 = a0.mul(b0).add(two.mul(a1.mul(b2).add(a2.mul(b1))));
-        let c1 = a0.mul(b1).add(a1.mul(b0)).add(two.mul(a2.mul(b2)));
-        let c2 = a0.mul(b2).add(a1.mul(b1)).add(a2.mul(b0));
+        let m0 = a0.mul(b0);
+        let m1 = a1.mul(b1);
+        let m2 = a2.mul(b2);
+        let s01 = a0.add(a1).mul(b0.add(b1)).sub(m0).sub(m1);
+        let s12 = a1.add(a2).mul(b1.add(b2)).sub(m1).sub(m2);
+        let s02 = a0.add(a2).mul(b0.add(b2)).sub(m0).sub(m2);
+        let c0 = m0.add(s12.add(s12));
+        let c1 = s01.add(m2.add(m2));
+        let c2 = s02.add(m1);
         Fp3([c0, c1, c2])
     }
     pub fn square(self) -> Fp3 {
@@ -234,5 +282,38 @@ mod tests {
         // u^3 = 2
         let u = Fp3([Fp::ZERO, Fp::ONE, Fp::ZERO]);
         assert_eq!(u.mul(u).mul(u), Fp3::from_u64(2));
+
+        // Exhaustive boundary & randomized differential check against u128 % P
+        let corners: [u64; 10] = [
+            0,
+            1,
+            2,
+            0xFFFF_FFFE,
+            0xFFFF_FFFF,
+            1 << 32,
+            (1u64 << 32) + 1,
+            P - 2,
+            P - 1,
+            u64::MAX,
+        ];
+        for &lo in &corners {
+            for &hi in &corners {
+                let want = (((hi as u128) << 64 | (lo as u128)) % (P as u128)) as u64;
+                assert_eq!(reduce128_pair(lo, hi), want);
+            }
+        }
+        let mut st = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..10_000 {
+            st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let a = st % P;
+            st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let b = st % P;
+            let want_mul = (((a as u128) * (b as u128)) % (P as u128)) as u64;
+            assert_eq!(Fp(a).mul(Fp(b)).0, want_mul);
+            let want_add = (((a as u128) + (b as u128)) % (P as u128)) as u64;
+            assert_eq!(Fp(a).add(Fp(b)).0, want_add);
+            let want_sub = (((a as u128) + (P as u128) - (b as u128)) % (P as u128)) as u64;
+            assert_eq!(Fp(a).sub(Fp(b)).0, want_sub);
+        }
     }
 }

@@ -28,6 +28,7 @@ __all__ = [
     "DEFAULT_SPILL_DIR",
     "FORBIDDEN_SPILL_PREFIXES",
     "TMPFS_FSTYPES",
+    "native_env_config",
 ]
 
 GIB = 1 << 30
@@ -92,10 +93,26 @@ def validate_spill_dir(path: "str | os.PathLike[str]", *, mounts_text: Optional[
 
 
 def detect_host_ram_gib() -> Optional[float]:
+    phys: Optional[float] = None
     try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GIB
+        phys = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GIB
     except (ValueError, OSError, AttributeError):
-        return None
+        phys = None
+    # Respect Linux container cgroup v2 / v1 memory limits so Docker/cloud pods never misread host TB RAM.
+    cgroup_lim: Optional[float] = None
+    for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(cg_path).read_text(encoding="utf-8").strip()
+            if raw and raw != "max":
+                val = int(raw)
+                if 0 < val < (1 << 50):  # ignore sentinel "unlimited" (~2^63)
+                    cgroup_lim = val / GIB
+                    break
+        except (OSError, ValueError):
+            pass
+    if phys is not None and cgroup_lim is not None:
+        return min(phys, cgroup_lim)
+    return cgroup_lim if cgroup_lim is not None else phys
 
 
 def detect_vram_gib() -> Optional[float]:
@@ -155,6 +172,70 @@ class ResourceBudget:
     @property
     def host_ram_limit_bytes(self) -> int:
         return int(self.host_ram_limit_gib * GIB)
+
+    @classmethod
+    def for_device(
+        cls,
+        available_vram_bytes: int = 0,
+        host_ram_gib: Optional[float] = None,
+        *,
+        environ: Optional[Mapping[str, str]] = None,
+    ) -> "ResourceBudget":
+        """Build a hardware-scaled ``ResourceBudget`` clamped by detected device VRAM/RAM and ``FPN_*`` overrides."""
+        base = cls()
+        if available_vram_bytes > base.vram_limit_bytes:
+            base = base.with_overrides(vram_limit_gib=available_vram_bytes / GIB)
+        elif available_vram_bytes > 0 and available_vram_bytes < base.vram_limit_bytes:
+            base = base.with_overrides(vram_limit_gib=max(1.0, available_vram_bytes / GIB))
+        det_ram = detect_host_ram_gib() if host_ram_gib is None else host_ram_gib
+        if det_ram is not None and det_ram > base.host_ram_limit_gib + 4.0:
+            base = base.with_overrides(host_ram_limit_gib=max(base.host_ram_limit_gib, det_ram - 8.0))
+        return cls.from_env(environ=environ, base=base)
+
+    def prover_vram_partition(
+        self,
+        batch_width: int = 1,
+        *,
+        available_vram_bytes: Optional[int] = None,
+    ) -> dict[str, int]:
+        """Hardware-agnostic prover VRAM budget partition derived solely from ``vram_limit_bytes``.
+
+        Guarantees ``code_keep + vcache_total + gkr_headroom <= 70%`` of effective VRAM on both 16 GiB
+        consumer GPUs and 80–84 GiB datacenter GPUs, leaving >= 30% headroom for transient GKR/NTT/Sumcheck
+        buffers and allocator overhead.
+        """
+        b = max(1, int(batch_width))
+        eff = self.vram_limit_bytes
+        if available_vram_bytes is not None and available_vram_bytes > 0:
+            eff = min(eff, int(available_vram_bytes))
+        code_keep = 0 if b >= 2 else (eff * 30 // 100)
+        vcache_total = max(256 * MIB, eff * 25 // 100)
+        step_a_total = eff * 35 // 100
+        gkr_spill = eff * 20 // 100
+        gkr_headroom = min(eff * 15 // 100, max(2 * GIB, eff * 15 // 100))
+        low_free = max(1 * GIB, eff * 12 // 100)
+        return {
+            "effective_vram_bytes": eff,
+            "code_keep_bytes": code_keep,
+            "vcache_bytes": max(128 * MIB, vcache_total // b),
+            "step_a_bytes": max(256 * MIB, step_a_total // b),
+            "gkr_spill_threshold_bytes": gkr_spill,
+            "gkr_headroom_bytes": gkr_headroom,
+            "low_free_bytes": low_free,
+        }
+
+    def prover_host_cells_bytes(
+        self,
+        batch_width: int = 1,
+        *,
+        available_host_bytes: Optional[int] = None,
+    ) -> int:
+        """Per-request host RAM budget for resident packed group cells."""
+        b = max(1, int(batch_width))
+        eff_h = self.host_ram_limit_bytes
+        if available_host_bytes is not None and available_host_bytes > 0:
+            eff_h = min(eff_h, int(available_host_bytes))
+        return max(256 * MIB, min(eff_h // 2, self.host_ram_limit_bytes // 3) // b)
 
     def chunk_plan(self, nbytes: int) -> list[tuple[int, int]]:
         """``[(offset, length)]`` covering ``nbytes`` in chunks of at most ``h2d_chunk_mib`` MiB."""
@@ -223,6 +304,22 @@ class ResourceBudget:
         return replace(b, **kw) if kw else b      # type: ignore[arg-type]
 
 
+def native_env_config(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """Read optional native-backend runtime switches from `os.environ` (centralized in `budget.py`)."""
+    env = os.environ if environ is None else environ
+    return {
+        "fast_cpu_so": env.get("FPN_FAST_CPU_SO", ""),
+        "native": env.get("FPN_NATIVE", "1"),
+        "no_native": env.get("FPN_NO_NATIVE", ""),
+        "native_threads": env.get("FPN_NATIVE_THREADS", ""),
+        "backend": env.get("FPN_BACKEND", "cpu"),
+        "cxx": env.get("CXX", ""),                 # compiler for `python -m prover.fpn_prover.backend.build_ext`
+        "batch_vram_bytes": env.get("FPN_BATCH_VRAM_BYTES", ""),
+        "batch_ntt_bytes": env.get("FPN_BATCH_NTT_BYTES", ""),
+        "batch_sync_timings": env.get("FPN_BATCH_SYNC_TIMINGS", ""),
+    }
+
+
 PRESETS: dict[str, ResourceBudget] = {
     # 16 GB consumer workstation preset (e.g. RTX 4070 Ti SUPER 16 GB, 25 GB RAM).
     "4070ti_super_16gb": ResourceBudget(
@@ -238,3 +335,28 @@ PRESETS: dict[str, ResourceBudget] = {
         h2d_chunk_mib=64, staging_ring_mib=320, max_inflight_tokens=16384,
     ),
 }
+
+
+def child_process_env(extra: Mapping[str, str]) -> dict[str, str]:
+    """The current process environment overlaid with `extra`, for a subprocess (e.g. the CUDA MPS control daemon)."""
+    return dict(os.environ, **extra)
+
+
+class scoped_process_env:
+    """Temporarily overlay `overrides` on `os.environ` (spawned children inherit them), restoring `keys` on exit."""
+
+    def __init__(self, keys: "tuple[str, ...]", overrides: Optional[Mapping[str, str]]):
+        self.keys, self.overrides, self.saved = tuple(keys), dict(overrides or {}), {}
+
+    def __enter__(self):
+        self.saved = {k: os.environ.get(k) for k in self.keys}
+        os.environ.update(self.overrides)
+        return self
+
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        return False

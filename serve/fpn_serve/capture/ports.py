@@ -84,12 +84,44 @@ class ModelDims:
     d_ff: int
     moe: Optional[MoEDims] = None
     name: str = ""
+    # Per-layer FFN kind for mixed stacks (DeepSeek ``first_k_dense_replace``, Qwen ``mlp_only_layers`` /
+    # ``decoder_sparse_step``): ``True`` = sparse MoE layer, ``False`` = dense MLP layer.  ``None`` = uniform
+    # (every layer MoE iff ``moe`` is set).
+    moe_layers: Optional[tuple[bool, ...]] = None
+    # Attention widths: ``q`` / ``o`` ports are ``n_q_heads * q_head_dim`` / ``n_q_heads * v_head_dim`` columns.
+    # GQA: both default to ``head_dim``.  MLA (DeepSeek-V2/V3, GLM): ``q_head_dim = qk_nope + qk_rope``,
+    # ``v_head_dim`` = the value head width.
+    q_head_dim: int = 0
+    v_head_dim: int = 0
+    attn_kind: int = 0          # 0 = GQA / MHA (incl. sliding window + sinks), 1 = MLA
 
     def __post_init__(self) -> None:
         if min(self.n_layers, self.d_model, self.n_q_heads, self.n_kv_heads, self.head_dim) < 1:
             raise LayoutError("model dims must be positive")
         if self.moe is not None and not 1 <= self.moe.n_experts <= 0xFFFF:
             raise LayoutError("expert ids are captured as u16: need 1 <= n_experts <= 65535")
+        if self.moe_layers is not None:
+            if len(self.moe_layers) != self.n_layers:
+                raise LayoutError("moe_layers must list every layer")
+            if any(self.moe_layers) and self.moe is None:
+                raise LayoutError("moe_layers marks sparse layers but no MoE dims are given")
+            if not any(self.moe_layers) and self.moe is not None:
+                raise LayoutError("MoE dims given but no layer is sparse")
+        if self.attn_kind not in (0, 1):
+            raise LayoutError("attn_kind must be 0 (GQA) or 1 (MLA)")
+
+    def is_moe_layer(self, layer: int) -> bool:
+        if self.moe_layers is not None:
+            return bool(self.moe_layers[layer])
+        return self.moe is not None
+
+    @property
+    def q_width(self) -> int:
+        return self.n_q_heads * (self.q_head_dim or self.head_dim)
+
+    @property
+    def o_width(self) -> int:
+        return self.n_q_heads * (self.v_head_dim or self.head_dim)
 
     @property
     def act_width(self) -> int:
@@ -98,19 +130,41 @@ class ModelDims:
             return (self.moe.top_k + self.moe.n_shared) * self.moe.d_expert
         return self.d_ff
 
+    def layer_act_width(self, layer: int) -> int:
+        return self.act_width if self.is_moe_layer(layer) else self.d_ff
+
     @classmethod
     def from_hf_config(cls, cfg: Mapping[str, object], name: str = "") -> "ModelDims":
         g = cfg.get
         nq = int(g("num_attention_heads"))  # type: ignore[arg-type]
         d = int(g("hidden_size"))  # type: ignore[arg-type]
+        nL = int(g("num_hidden_layers"))  # type: ignore[arg-type]
         n_exp = g("num_experts") or g("num_local_experts") or g("n_routed_experts")
         moe = None
+        moe_layers = None
         if n_exp:
-            moe = MoEDims(int(n_exp), int(g("num_experts_per_tok") or g("top_k") or 1),  # type: ignore[arg-type]
-                          int(g("moe_intermediate_size") or g("intermediate_size")),  # type: ignore[arg-type]
-                          int(g("n_shared_experts") or 0))  # type: ignore[arg-type]
-        return cls(int(g("num_hidden_layers")), d, nq, int(g("num_key_value_heads") or nq),  # type: ignore[arg-type]
-                   int(g("head_dim") or d // nq), int(g("intermediate_size") or 0), moe, name)  # type: ignore[arg-type]
+            d_exp = int(g("moe_intermediate_size") or g("intermediate_size"))  # type: ignore[arg-type]
+            n_sh = int(g("n_shared_experts") or 0)  # type: ignore[arg-type]
+            sh_sz = int(g("shared_expert_intermediate_size") or 0)  # type: ignore[arg-type]
+            if sh_sz and not n_sh:          # Qwen2-MoE style single fused shared expert of its own width
+                n_sh = max(1, -(-sh_sz // d_exp))
+            moe = MoEDims(int(n_exp), int(g("num_experts_per_tok") or g("experts_per_token") or g("top_k") or 1),  # type: ignore[arg-type]
+                          d_exp, n_sh)
+            first_dense = int(g("first_k_dense_replace") or 0)  # type: ignore[arg-type]
+            ds_freq = int(g("moe_layer_freq") or 1)  # type: ignore[arg-type]          # DeepSeek / GLM
+            qw_step = int(g("decoder_sparse_step") or 1)  # type: ignore[arg-type]     # Qwen2/3-MoE
+            mlp_only = set(int(x) for x in (g("mlp_only_layers") or ()))  # type: ignore[union-attr]
+            flags = tuple(li >= first_dense and li % ds_freq == 0 and (li + 1) % qw_step == 0 and li not in mlp_only
+                          for li in range(nL))
+            moe_layers = None if all(flags) else flags
+        kv_lora = int(g("kv_lora_rank") or 0)  # type: ignore[arg-type]
+        if kv_lora:
+            nope, rope = int(g("qk_nope_head_dim") or 0), int(g("qk_rope_head_dim") or 0)  # type: ignore[arg-type]
+            vhd = int(g("v_head_dim") or nope)  # type: ignore[arg-type]
+            return cls(nL, d, nq, nq, nope + rope, int(g("intermediate_size") or 0), moe, name,  # type: ignore[arg-type]
+                       moe_layers, nope + rope, vhd, 1)
+        return cls(nL, d, nq, int(g("num_key_value_heads") or nq),  # type: ignore[arg-type]
+                   int(g("head_dim") or d // nq), int(g("intermediate_size") or 0), moe, name, moe_layers)  # type: ignore[arg-type]
 
 
 # Reference dimensions (public configs).  ASSUMED_400B_MOE is an *assumed* Llama-4-Maverick-like shape used only to
@@ -220,27 +274,36 @@ class CaptureLayout:
     @classmethod
     def build(cls, dims: ModelDims, options: Optional[CaptureOptions] = None) -> "CaptureLayout":
         opt = options or CaptureOptions()
-        D, nq, dh = dims.d_model, dims.n_q_heads, dims.head_dim
+        D, nq = dims.d_model, dims.n_q_heads
         moe_ids = dims.moe.top_k if dims.moe else 0
+        if opt.tier is CaptureTier.FULL_NO_KV_ACT and not opt.capture_act:
+            raise LayoutError("FULL_NO_KV_ACT is defined by the captured down-projection input a")
+
+        def _per_layer(layer: int) -> list[tuple[str, int]]:
+            # Heterogeneous stacks: dense MLP layers carry no ``expert_ids`` and their own ``a`` width.
+            if opt.tier in (CaptureTier.FULL_NO_KV, CaptureTier.FULL_NO_KV_ACT):
+                nrm = opt.tier is CaptureTier.FULL_NO_KV and opt.capture_norm_outputs
+                pl = [("h_in", D)] + ([("x_attn", D)] if nrm else []) + [("q", dims.q_width), ("o", dims.o_width),
+                                                                       ("h_mid", D)]
+                pl += ([("x_mlp", D)] if nrm else []) + ([("a", dims.layer_act_width(layer))] if opt.capture_act else [])
+                pl += [("lse", 2 * nq)]
+            else:
+                pl = [("h_in", D)] + ([("h_mid", D)] if opt.include_h_mid else [])
+            if moe_ids and dims.is_moe_layer(layer):
+                pl = pl + [("expert_ids", moe_ids)]
+            return pl
+
         if opt.tier in (CaptureTier.FULL_NO_KV, CaptureTier.FULL_NO_KV_ACT):
-            nrm = opt.tier is CaptureTier.FULL_NO_KV and opt.capture_norm_outputs
-            per_layer = [("h_in", D)] + ([("x_attn", D)] if nrm else []) + [("q", nq * dh), ("o", nq * dh), ("h_mid", D)]
-            if not opt.capture_act and opt.tier is CaptureTier.FULL_NO_KV_ACT:
-                raise LayoutError("FULL_NO_KV_ACT is defined by the captured down-projection input a")
-            per_layer += ([("x_mlp", D)] if nrm else []) + ([("a", dims.act_width)] if opt.capture_act else [])
-            per_layer += [("lse", 2 * nq)]
-            final = ([("x_f", D)] if nrm else []) + [("h_L", D)]
+            nrm_f = opt.tier is CaptureTier.FULL_NO_KV and opt.capture_norm_outputs
+            final = ([("x_f", D)] if nrm_f else []) + [("h_L", D)]
         else:
-            per_layer = [("h_in", D)] + ([("h_mid", D)] if opt.include_h_mid else [])
             final = [("h_L", D)]
-        if moe_ids:
-            per_layer = per_layer + [("expert_ids", moe_ids)]
         slots: list[PortSlot] = []
         bases: list[int] = []
         cols: list[int] = []
         off = 0
         for layer in range(dims.n_layers + 1):
-            group = per_layer if layer < dims.n_layers else final
+            group = _per_layer(layer) if layer < dims.n_layers else final
             bases.append(off)
             start = off
             for kind, w in group:
@@ -337,10 +400,14 @@ class CaptureLayout:
 def reference_full_bytes_per_token(dims: ModelDims, *, with_kv: bool = True, capture_norm_outputs: bool = True) -> int:
     """Payload bytes/token of the *old* full-port prototype (K/V and norm outputs included) for ratio reporting."""
     D, nq, nkv, dh = dims.d_model, dims.n_q_heads, dims.n_kv_heads, dims.head_dim
-    per = 2 * D + nq * dh * 2 + dims.act_width + 2 * nq + (2 * D if capture_norm_outputs else 0)
-    if with_kv:
-        per += 2 * nkv * dh
-    if dims.moe:
-        per += dims.moe.top_k
+    total = 0
+    for layer in range(dims.n_layers):
+        per = 2 * D + dims.q_width + dims.o_width + dims.layer_act_width(layer) + 2 * nq
+        per += 2 * D if capture_norm_outputs else 0
+        if with_kv:
+            per += 2 * nkv * dh
+        if dims.moe and dims.is_moe_layer(layer):
+            per += dims.moe.top_k
+        total += per
     tail = D * (2 if capture_norm_outputs else 1)
-    return (dims.n_layers * per + tail) * U16_BYTES
+    return (total + tail) * U16_BYTES

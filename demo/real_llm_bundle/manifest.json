@@ -1,0 +1,27 @@
+{
+  "model": "Qwen3-4B",
+  "precision": "bf16",
+  "profile": "P256",
+  "draws": {
+    "m_emb": 128,
+    "m_attn": 8,
+    "m_mlp": 8,
+    "m_gen": 8,
+    "queries": 128
+  },
+  "prover_engine": "python",
+  "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+  "stmt_digest": "6e515d33ddab352304805e7fa06f2a85083d8f6733363107f8daee50fe3c7233",
+  "container_bytes": 8388608,
+  "desc_bytes": 7985467,
+  "pub_bytes": 956,
+  "stmt_bytes": 1298,
+  "sha256": {
+    "desc.bin": "8889f1719fa1b26fa5b5d73fa6a4b9d2693b8c76ccbbb487f32a1e946ac705a0",
+    "desc.bin.gz": "1aa850f3feb866715a0271afff01a80200a21820c937a4c476afa7ec3901a80d",
+    "Qwen3-4B.proof.fpn2": "a3a565034088ef3d4ebd82554578d4d8c8c59d718b851df142b0aeceda3203b0",
+    "Qwen3-4B.proof.fpn2.gz": "73ce9938203c30dced98132713b7af1be17b099536b8fc5557f9b7f1a3f072a1",
+    "Qwen3-4B.pub.bin": "07959b812bf6385e3f70ab3357ae49f197a58e59479ef3d1d5b4ab6464f0aec7",
+    "Qwen3-4B.stmt.bin": "5d396f8ede42ff105f265c7aeb9afa7ffd7fbe4229b412b50668194d84f62c0b"
+  }
+}

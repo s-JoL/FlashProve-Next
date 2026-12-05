@@ -1,8 +1,12 @@
 # FlashProve-Next Lean 4 Formalization: Theorems and Assumptions (`lean/THEOREM.md`)
 
-All 28 modules in [`lean/FlashProveNext/`](FlashProveNext) build on Lean 4.29.1 + Mathlib through [`lean/check.sh`](check.sh), which rejects any `sorry`, rejects `native_decide`, and rejects any axiom other than `propext`, `Classical.choice` and `Quot.sound`. The inventory below tracks **696 axiom-audited declarations** (each checked via `#print axioms` at the bottom of its module; helper structures and auxiliary definitions beyond the audited theorem inventory are noted per section where applicable).
+All 37 modules in [`lean/FlashProveNext/`](FlashProveNext) build on Lean 4.29.1 + Mathlib through [`lean/check.sh`](check.sh), which rejects any `sorry`, rejects `native_decide`, and rejects any axiom other than `propext`, `Classical.choice` and `Quot.sound`. The inventory below tracks **998 axiom-audited declarations** (each checked via `#print axioms` at the bottom of its module; helper structures and auxiliary definitions beyond the audited theorem inventory are noted per section where applicable).
 
-**Shortest reading path.** Open [`FlashProveNext.lean`](FlashProveNext.lean) for the eight-layer map, then read the statements (not the proofs) of `SumcheckSound.sumcheck_sound`, `ConstrainedMask.constrained_mask_check_sound`, `BucketSampling.bucket_sampling_complete`, `MaskJoint.multiround_independent_causal` and `ProtocolBridge.fpn_protocol_lifetime_soundness`. Those five theorems carry the soundness, sampling, zero-knowledge and end-to-end claims; everything else feeds them. The executable bytes verifier (§2.1) is a separate, Mathlib-free layer: read `VerifyBytes.verifyBytes_refines_typed` and `Fpn2Rel3.verifyBytesRel3_refines_typed`. For what the end-to-end theorems about the executable verifiers assume, read §2.4 and the structure `Fpn2EndToEnd.CryptoAssumptions`.
+Of the 998 declarations, **903 in 33 modules** support the deployed v2.0 system and **95 in 4 standalone v2.1 protocol modules** (§2.6) are not yet connected to the circuit. The Lean Relation-2 verifier is a formal model of the deployed verifier: it is cross-checked against the detached Python verifier on 12 vector cases (§4), and no theorem links it mechanically to the Rust or Python code.
+
+**Shortest reading path.** Start with relation 2 (`LLM_INFERENCE_V2`, descriptor version 2), the relation every v2.0 proof uses, in §2.5: `Rel2.verifyBytesRel2WithPublic_refines_typed` (accepted bytes are equivalent to the typed checks, with pins checked before the descriptor is decoded), `fpn2_rel2_v2_welded_inference_soundness` with the structure `Rel2CryptoAssumptions` (conditional lifetime soundness and its premises), `fpn2_rel2_v2_hash_grade_40_soundness` (the production pool draws combined with the proof bound), and `rel2_v2_zk_simulator_indistinguishable` with the structure `Rel2ZkProtocol`. Then read the protocol layer those statements build on: open [`FlashProveNext.lean`](FlashProveNext.lean) for the nine-layer map and read the statements (not the proofs) of `SumcheckSound.sumcheck_sound`, `SpotCheck.frac_bad_bound`, `MaskJoint.multiround_independent_causal` and `ProtocolBridge.fpn_protocol_lifetime_soundness`. The other executable byte verifiers (§2.1) form a separate, Mathlib-free layer: `VerifyBytes.verifyBytes_refines_typed` and `Fpn2Rel3.verifyBytesRel3_refines_typed`; §2.4 and the structure `Fpn2EndToEnd.CryptoAssumptions` state what the end-to-end theorems for relations 4 and 5 assume. For the v2.1 design (stratified daily tier, folded GEMM with a per-cell box, sampling layer on canonical integer logits), read §2.6: `StratifiedDaily.daily_tier_soundness`, `FoldGemm.fold_power_zero_card_le`, `RelBox.relbox_gemm_cell_sound`, `VariantA.exact_bucket_sample_unique`, and the counterexample `L2Sketch.oneHot_bound_not_universal`; that section also lists the premises those theorems leave open.
+
+**"Stage n" labels.** §2.1 and §2.2 were written in increments, and their text numbers them: Stages 1–3 and 7 built the byte verifiers of §2.1, and Stages 4–6, 8 and 9 built the field bridge of §2.2. The labels stay because later paragraphs state what an earlier stage left open; they carry no other meaning.
 
 ## 1. Module Dependency DAG
 
@@ -26,10 +30,11 @@ The bytes-verifier layer imports nothing above (Lean core only, no Mathlib):
 
 ```text
   Fpn2Wire ──► Fpn2Transcript ──► VerifyBytes (relation 1) ──► Fpn2Rel3 (relation 3)
+                                                              ──► Fpn2Rel2 (relation 2)
                                                               ──► Fpn2Rel4 (relation 4) ──► Fpn2Rel5 (relation 5, dispatcher over 1, 3, 4, 5)
 ```
 
-`Fpn2Soundness` (M4 Stages 4–6, 8 and 9, §2.2) is the only module that imports both layers:
+`Fpn2Soundness` (§2.2) connects the Mathlib and byte-verifier layers:
 
 ```text
   ProtocolBridge + ConstrainedMask + LogUp (Mathlib layer) ──┐
@@ -37,21 +42,36 @@ The bytes-verifier layer imports nothing above (Lean core only, no Mathlib):
   Fpn2Rel4 + Fpn2Rel5 (bytes-verifier layer) ────────────────┘
 ```
 
-`Fpn2Gadgets` (M4-2, §2.3) imports `Gadgets` (for `IsApproxTopK`) and `Fpn2Soundness` (for `goldilocks_fact`, the primality instance of `ZMod goldilocks`):
+`Fpn2Gadgets` (§2.3) imports `Gadgets` (for `IsApproxTopK`) and `Fpn2Soundness` (for `goldilocks_fact`, the primality instance of `ZMod goldilocks`):
 
 ```text
   Gadgets + Fpn2Soundness ──► Fpn2Gadgets
 ```
 
-`Fpn2EndToEnd` (M4-3, §2.4) imports `MaskJoint` (Libra and block masks), `Fpn2Soundness` (bytes to field, `Rel4Round` / `Rel5Round`, `ProtocolBridge`) and `Fpn2Gadgets`:
+`Fpn2Rel2Soundness` (§2.5) imports `Fpn2Soundness` (the field `E`, `roundPoly`, `fold4Field`, `Rel4Ans`-style escape bounds) and `Fpn2Rel2` (the typed predicate of relation 2):
 
 ```text
-  MaskJoint + Fpn2Soundness + Fpn2Gadgets ──► Fpn2EndToEnd
+  Fpn2Soundness + Fpn2Rel2 ──► Fpn2Rel2Soundness ──► Fpn2Rel2Semantics
+  Fpn2Rel2Semantics + Fpn2Gadgets ──► Fpn2Rel2Analysis ──► Fpn2Rel2Composition
 ```
 
-## 2. Theorem Inventory (28 Modules, 696 Axiom-Checked Declarations)
+`Fpn2EndToEnd` (§2.4 and §2.5) imports `MaskJoint` (Libra and block masks, tail rank, simulator distance), `Fpn2Soundness` (bytes to field, `Rel4Round` / `Rel5Round`, `ProtocolBridge`), `Fpn2Rel2Composition` (commitment log and typed rounds) and `Fpn2Gadgets`:
 
-The 19 protocol modules below carry 219 declarations; the 6 bytes-verifier modules of §2.1 carry 166; `Fpn2Soundness` (§2.2) carries 187 (140 for relation 4 and the field, 37 for relation 5, 10 added in Stage 9 for the query shape and the fold-layer bound of both relations); `Fpn2Gadgets` (§2.3, M4-2) carries 63; `Fpn2EndToEnd` (§2.4, M4-3) carries 61.
+```text
+  MaskJoint + Fpn2Soundness + Fpn2Rel2Composition + Fpn2Gadgets ──► Fpn2EndToEnd
+```
+
+The four v2.1 modules (§2.6) import Mathlib and the protocol layer only; nothing imports them:
+
+```text
+  RoundByRound ──► StratifiedDaily
+  SumcheckSound + BoundedLift + StdAlgOps ──► FoldGemmSoundness ──► L2SketchOrRelBox
+  BucketSampling + Gadgets + FoldGemmSoundness ──► VariantASampling
+```
+
+## 2. Theorem Inventory (37 Modules, 998 Axiom-Checked Declarations)
+
+The 19 protocol modules below carry 234 declarations (15 of them in `MaskJoint` for relation 2); the 7 bytes-verifier modules of §2.1 carry 238 (65 of them in `Fpn2Rel2` for the relation-2 typed refinement); `Fpn2Soundness` (§2.2) carries 187 (140 for relation 4 and the field, 37 for relation 5, 10 for the query shape and the fold-layer bound of both relations); `Fpn2Rel2Soundness` (§2.5) carries 33; `Fpn2Rel2Semantics` (§2.5) carries 17; `Fpn2Gadgets` (§2.3) carries 63; `Fpn2EndToEnd` (§2.4 and §2.5) carries 92 (61 for the relation-4 and relation-5 instantiation and 31 for relation 2). `Fpn2Rel2Analysis` carries 31 and `Fpn2Rel2Composition` carries 8. The four v2.1 modules of §2.6 carry 95 (`StratifiedDaily` 9, `FoldGemmSoundness` 11, `L2SketchOrRelBox` 62, `VariantASampling` 13). `234 + 238 + 187 + 33 + 17 + 63 + 92 + 31 + 8 + 95 = 998`, of which `903` support the deployed system and `95` are the standalone v2.1 modules.
 
 | File | Decls | Key Theorems | Mathematical Statement |
 |---|---|---|---|
@@ -66,7 +86,7 @@ The 19 protocol modules below carry 219 declarations; the 6 bytes-verifier modul
 | [`Gadgets.lean`](FlashProveNext/Gadgets.lean) | 12 | `sat_iff`, `sat_existsUnique`, `approxTopK_sound`, `approxTopK_of_float`, **`approxTopK_pairwise`, `approxTopK_pairwise_of_topK`, `pairwiseApproxTopK_tighter`, `pairwiseApproxTopK_sum`** | Symmetric clamping uniqueness (`y_s = clamp(y)`) and **certified MoE routing** ([`specs/06`](../specs/06-tolerance-and-cheats.md) §3.3): under componentwise score radii $|s_e - \hat s_e| \le r_e$, honest float Top-$K$ always satisfies the pairwise band $s_e + r_e \ge s_{e'} - r_{e'}$ (`approxTopK_pairwise`, strictly tighter than $2\max r$), with lower/upper envelope total-score bounds. |
 | [`BoundedLift.lean`](FlashProveNext/BoundedLift.lean) | 3 | **`signedLift_unique_of_bounded`**, `inner_prod_abs_le`, **`ffn_per_slot_product_lt`** | **Bounded modular lift uniqueness & overflow bounds.** Integer sums $|s| < B$ with $2B \le p$ lift uniquely from $a \equiv s \pmod p$, and per-slot rescaled FFN products stay strictly below $2^{49} \ll p/2$. |
 | [`Mask.lean`](FlashProveNext/Mask.lean) | 4 | `fiber_card_eq`, `masked_view_independent`, `vandermonde_surjective`, `block_surjective` | Surjective group-homomorphism blinding makes views uniform and secret-independent; Reed–Solomon evaluations on consecutive blinding coefficients form a surjective Vandermonde map. |
-| [`MaskJoint.lean`](FlashProveNext/MaskJoint.lean) | 20 | `fiber_card_mul`, `joint_tensor_surjective`, `fold_mask_independent`, `postprocess_independent`, `multiround_independent`, **`evalTranscript_spec`, `causal_transcript_unique`, `causal_transcript_existsUnique`, `evalTranscript_eq_iff`, `multiround_independent_causal`**, **`libraG_eq_cubeSum`, `libra_mask_bijective`, `libra_transcript_independent`, `libra_mask_bijOn_hyperplane`** | **Joint blinding, causal multi-round ZK & Libra outer mask** ([`specs/03`](../specs/03-zero-knowledge.md) §4.3). Shared-row surjectivity for $m$ RS queries + `eq(z, ·)`; Basefold fold masking $f + \beta r$. **Causal multi-round masking (`multiround_independent_causal`):** when round-$i$ shift $A_i(w, t)$ depends strictly on prefix $j < i$, every $(w, r)$ yields a unique transcript $t = \mathrm{evalTranscript}(w, r)$ whose preimage size $\prod_i |G_i|/|H_i|$ is independent of both $w$ and $t$. **Libra outer mask:** exact bijection between mask tuples and transcripts on the round-sum consistency hyperplane. |
+| [`MaskJoint.lean`](FlashProveNext/MaskJoint.lean) | 35 | `fiber_card_mul`, `joint_tensor_surjective`, `fold_mask_independent`, `postprocess_independent`, `multiround_independent`, **`evalTranscript_spec`, `causal_transcript_unique`, `causal_transcript_existsUnique`, `evalTranscript_eq_iff`, `multiround_independent_causal`**, **`libraG_eq_cubeSum`, `libra_mask_bijective`, `libra_transcript_independent`, `libra_mask_bijOn_hyperplane`**, **`upper_block_rs_surjective`, `rs_eval_joint_surjective`**, `joint_surjective_of_ker`, `vanishingPoly_coeff_sum`, **`evalTranscriptDep_eq_iff`, `multiround_dep_card`, `multiround_dep_independent`**, **`honestProb_eq_simProb`, `honest_sim_dist_le`, `honestProb_eq_simProb_all`**, `postprocess_dist_le` | **Joint blinding, causal multi-round ZK & Libra outer mask** ([`specs/03`](../specs/03-zero-knowledge.md) §4.3). Shared-row surjectivity for $m$ RS queries + `eq(z, ·)`; Basefold fold masking $f + \beta r$. **Causal multi-round masking (`multiround_independent_causal`):** when round-$i$ shift $A_i(w, t)$ depends strictly on prefix $j < i$, every $(w, r)$ yields a unique transcript $t = \mathrm{evalTranscript}(w, r)$ whose preimage size $\prod_i |G_i|/|H_i|$ is independent of both $w$ and $t$. **Libra outer mask:** exact bijection between mask tuples and transcripts on the round-sum consistency hyperplane. **Relation-2 additions (§2.5):** the `ℓ` upper tail cells of a Reed–Solomon-encoded group blind any `m ≤ ℓ` opened codeword values, and jointly `m < ℓ` opened values with one evaluation row that does not annihilate the vanishing polynomial of the opened points; causal multi-round masking with challenge-dependent masking maps; the honest transcript distribution equals the uniform simulator's at every non-degenerate transcript and is within `2 · \|Goodᶜ\| / \|T\|` of it in `ℓ_1`. |
 | [`Speculative.lean`](FlashProveNext/Speculative.lean) | 7 | `seqGen_length`, `seqGen_add`, `seqGen_take`, `specVerify_length_bounds`, `specVerify_eq_seqGen`, `specRounds_eq_seqGen`, **`specLoop_eq_seqGen`** | **Coupled keyed speculative decoding** ([`specs/05`](../specs/05-computation-model.md) §3.3). Under a deterministic step transition `tgt` fixed by `(K_prf, nonce)`, multi-round speculative verification against *any* untrusted, uncommitted draft proposer outputs the exact same token sequence as sequential target decoding (`specLoop_eq_seqGen`). |
 | [`LinearAttn.lean`](FlashProveNext/LinearAttn.lean) | 7 | `recRun_length`, `recRun_append`, **`chunkRun_eq_recRun`**, **`lrec_state_unique`**, **`lrec_exists_bad_of_mismatch`**, `lrec_state_bytes_bound`, `lrec_spotcheck_bound` | **Chunkwise linear / gated recurrent attention (`LREC`: Gated DeltaNet, Mamba-2; [`specs/05`](../specs/05-computation-model.md) §2.4).** Chunkwise folding equals sequential token-by-token execution; committing state at chunk boundaries uniquely determines all boundary states/outputs, forces any state-truncation cheat to leave at least one bad chunk, and cuts state bandwidth by $\ge B_c\times$. |
 | [`ArchGeneral.lean`](FlashProveNext/ArchGeneral.lean) | 6 | `validBFP_mono`, **`sbfp_shift_unique`**, **`mla_score_absorbed_eq`**, **`mla_out_absorbed_eq`**, **`pp_rangeLayers_add`**, **`ep_allreduce_eq_moe`** | **Signed-exponent BFP, Multi-head Latent Attention (`MLA`), and `PP`/`EP` invariance.** Canonical signed-exponent BFP shift uniqueness; absorbed low-rank MLA exact score and output equivalence over any commutative ring; pipeline-parallel stage splitting and expert-parallel disjoint sharding + `all_reduce(SUM)` invariance. |
@@ -75,15 +95,16 @@ The 19 protocol modules below carry 219 declarations; the 6 bytes-verifier modul
 | [`BucketSampling.lean`](FlashProveNext/BucketSampling.lean) | 18 | `lt_tgt_iff`, `strictAbove_add_rest`, **`nucleus_iff_per_token`**, `argmax_mem_nucleus`, **`nucleus_sandwich`**, **`sure_mono_j`, `poss_mono_j`**, `prefix_boundary_exists`, **`boundary_pair_sound_complete`**, `invCDF_exists`, **`bucket_sampling_complete`** | **Integer bucketed keyed sampling (`fpn-samp-bk-v3`, [`specs/06`](../specs/06-tolerance-and-cheats.md) §3.1–§3.2).** Threshold nucleus equals per-token check (**Lemma 6.7a**); witness-free tight envelopes satisfy $N^{\rm lo} \subseteq \hat N \subseteq N^{\rm hi}$ (**Lemma 6.7'**); $j$-order prefix monotonicity (**Lemma 6.7''**, including the $\{v,v'\}$ pair-split proof); zero-slack boundary-pair circuit equivalence (`boundary_pair_sound_complete`); and **Theorem 6.8** (`bucket_sampling_complete`): honest bucketed Gumbel-max + $48$-bit inverse CDF always passes all four relaxed verifier checks. |
 | [`ProtocolBridge.lean`](FlashProveNext/ProtocolBridge.lean) | 13 | `goldilocks_p4_bounds`, **`delta_SL_p4_default`**, **`sumcheck_round_esc_le`**, **`hco_col_esc_le`, `setup_col_esc_le`, `tc_col_esc_le`, `basefold_qry_esc_le`**, `atomBad_of_mem_lineage`, **`compiled_cs_forces_all_good`, `compiled_cs_doomed_of_bad_sample`**, `first_escape_of_doomed_to_clear`, **`hpath_of_protocol_spec`**, **`fpn_protocol_lifetime_soundness`** | **Protocol specification $\to$ compiled constraint system $\to$ `RoundByRound` bridge** ([`specs/01`](../specs/01-relation.md) §4.5, [`specs/02`](../specs/02-soundness.md) §2.2, §6–§7). Exact $p^4$-denominator straight-line extraction bound $(\alpha+2)Q_{\rm tot}^2/p^4 \le 2^{-86}$; concrete per-round escape bounds ($\le 2^{-106}$) for $\mathbb F_{p^3}$ Sumcheck, HCO ($0.55^{123}$), $\pi_{\rm setup}$ ($0.7^{206}$), trace commitment ($0.76^{268}$), and Basefold ($0.645^{168}$); lineage atom locality + constraint-system bridge (`compiled_cs_doomed_of_bad_sample`); derivation of `hpath` from `ProtocolRBRSpec`, composed into **`fpn_protocol_lifetime_soundness`** ($\Pr[\mathsf{BadAccept}] \le 2^{-40}$ at $Q \le 2^{64}$). |
 
-### 2.1 Executable Bytes Verifier (`specs/11-wire-format.md`, M4 Stages 1–3 and 7; Lean Core Only)
+### 2.1 Executable Bytes Verifier (`specs/11-wire-format.md`; Lean Core Only)
 
-These five modules define verifiers that runs (`ByteArray → Except RejectCode _`) and prove what an accepted byte string is. They prove a **refinement** (bytes → typed checks), not soundness of the typed checks.
+The byte-verifier modules execute the wire checks, and each relation verifier module proves refinement from bytes to its typed checks. For relation 2 the refinement is an equivalence with `Rel2TypedVerify`, described under "Relation 2 typed refinement" below.
 
 | File | Decls | Key Theorems | Statement |
 |---|---|---|---|
 | [`Fpn2Wire.lean`](FlashProveNext/Fpn2Wire.lean) | 36 | `decodeFpLE_rejects_ge_P`, `parseHeader_magic_version_flags_reserved`, `parseContainer_encode`, `parseContainer_length_and_zero_pad`, `parseContainer_injective_on_accepted` | **Stage 1, wire format.** Strict `FPN2` parser (normative checks 1–5, 9–12): limbs `≥ P` are rejected, never reduced; an accepted byte string is exactly `encodeContainer` of its parsed value, so it has length `C_p`, all-zero padding and no second encoding. Holds the 20 reject codes and the 7-profile pinned registry (`core/src/profile.rs::REGISTRY`, including the production-scale `fpn2-folded-air-n20-v1`: `n = 20`, `K = 32,768`, `Q = 72`, `C_p = 524,288`). |
 | [`Fpn2Transcript.lean`](FlashProveNext/Fpn2Transcript.lean) | 19 | `frameAbsorb_injective`, `frameSqueeze_injective`, `frameAbsorb_ne_frameSqueeze`, `absorb_eq_imp_eq_or_collision`, `run_append`, `squeezeFp3_canonical` | **Stage 1, Fiat–Shamir.** The raw-byte hash chain over an abstract `H`: framing is injective and the tag domains are disjoint, so equal successor states come from equal inputs or exhibit an explicit collision of `H`. No property of `H` is assumed. |
 | [`VerifyBytes.lean`](FlashProveNext/VerifyBytes.lean) | 15 | `typedCheck_iff`, **`verifyBytes_refines_typed`**, `verifyBytes_complete`, `verifyBytes_downgrade_resistant`, `verifyBytes_injective_on_accepted`, `encodeContainer_sections` | **Stage 1, relation 1 (`HARNESS_SQ_SUMCHECK`).** `verifyBytes` in the normative 15-step order accepts `raw` iff `raw` is the canonical container of the pinned registered profile, the tier policy holds, and `TypedVerify` (round sums, `e·e`, Poseidon2 Merkle anchors along the transcript schedule) holds. Relation 1 is a verification harness whose binding `e = f̃(r)` is not enforced (spec §5.3 "Scope"). |
+| [`Fpn2Rel2.lean`](FlashProveNext/Fpn2Rel2.lean) | 72 | `decodeCircuitDesc_sound_phases`, `decodeCircuitDesc_sound_bounds`, `verifyBytesRel2WithPublic_pin_before_decode`, `verifyBytesRel2WithPublic_accept_props`, `verifyBytesRel2_pin_before_decode`, `verifyBytesRel2_v2_requires_q128`, `verifyBytesRel2_zero_padding`; `runs_bind`, `runs_iterM`, `runs_collectM`, `runs_round`, `runs_rounds`, `runs_checkSumcheck`, `runs_gkrLayer`, `runs_checkBatch`, `runs_readCoset`, `runs_chainRound`, `runs_foldStep`, `runs_queryCheck`, `runs_openChain`, `runs_checkPcs`, `runs_verifyBody`; `checkHeader_ok_iff`, `checkPins_ok_iff`, `checkPublic_ok_iff`, `runBody_ok_iff`, **`verifyBytesRel2WithPublic_refines_typed`**, **`verifyBytesRel2WithPublic_complete`**, **`verifyBytesRel2WithPublic_requires_pins`**, **`verifyBytesRel2_downgrade_resistant`**, **`rel2WithPublic_v2_requires_q128`**, `rel2_profile_eq`, `verifyBytesRel2_accepted_size`, **`verifyBytesRel2_injective_on_accepted`**, `phaseSchedule_length`, `phaseSchedule_counts`, **`phaseSchedule_prefix`**, `evalAst_publicHorner`, `hornerEval_append_singleton` | **Relation 2 (`LLM_INFERENCE_V2`, descriptor versions 1 and 2).** Descriptor v1 and v2 (`FPN2PUB\0`, `Public`, `PublicHorner`, `E_NONCANONICAL`), phase challenge absorption, masked GKR, symbolic sumcheck, Libra opening, and multi-size injection PCS over abstract hash oracles. The seven original theorems establish the versioned phase schedule, group bounds, pin-error precedence before decoding, the STANDARD v2 `Q >= 128` floor, and zero padding. **Relation 2:** `verifyBytesRel2WithPublic` accepts `raw` with claim `acc` iff `Rel2TypedVerify O pol raw rawDesc rawPub acc` holds, with completeness, mandatory pins, downgrade resistance, the `Q ≥ 128` floor without a tier hypothesis, and uniqueness of the accepted zero-padded encoding. Details below. Its interactive PCS soundness argument is in [Spec 02](../specs/02-soundness.md#641-round-by-round-soundness-of-multi-size-folding). |
 | [`Fpn2Rel3.lean`](FlashProveNext/Fpn2Rel3.lean) | 34 | `rel3Layout_foldedGkrV1`, `foldedBody_enc`, `parseContainerRel3_encode`, `runList_iff`, `gkrPhase_iff`, `pcsPhase_iff`, `queryPhase_iff`, `rel3Check_iff`, **`verifyBytesRel3_refines_typed`**, **`verifyBytesRel3_complete`**, **`verifyBytesRel3_downgrade_resistant`**, **`verifyBytesRel3_injective_on_accepted`**, `verifyBytesRel3Policy_spec` | **Stage 2, relation 3 (`FOLDED_GKR_LOOKUP`, spec §5.4).** `verifyBytesRel3` follows `core/src/folded_gkr.rs` step by step (checks 1–12, then 13 `E_GKR_ROOT`, 14 `E_GKR`, 15 `E_SUMCHECK`, 16 `E_FINAL`, 17 `E_MERKLE` / `E_FOLD`). It accepts `raw` iff `raw` is the canonical `C_p`-byte, zero-padded container `c` of the pinned registered relation-3 profile, the tier policy holds, and `Rel3TypedVerify` holds on `c`. Details below. |
 | [`Fpn2Rel4.lean`](FlashProveNext/Fpn2Rel4.lean) | 27 | `rel4Layout_foldedAirV1`, `rel4Layout_foldedAirN20`, `airBody_enc`, `parseContainerRel4_encode`, `gkrPhase4_iff`, `zcPhase_iff`, `pcsPhase4_iff`, `queryPhase4_iff`, `rel4Check_iff`, **`verifyBytesRel4_refines_typed`**, **`verifyBytesRel4_complete`**, **`verifyBytesRel4_downgrade_resistant`**, **`verifyBytesRel4_injective_on_accepted`**, **`verifyBytesRel4_requires_circuit_pin`**, `verifyBytesRel4_unpinned_rejects` | **Stage 3, relation 4 (`FOLDED_GKR_AIR`, spec §5.5).** `verifyBytesRel4` follows `core/src/folded_air.rs` step by step (checks 1–12, then 13 `E_CIRCUIT_UNPINNED` / `E_CIRCUIT_PINNED`, 14 `E_GKR_ROOT`, 15 `E_GKR`, 16 `E_ZEROCHECK`, 17 `E_SUMCHECK`, 18 `E_FINAL`, 19 `E_MERKLE` / `E_FOLD`). It accepts `raw` iff `raw` is the canonical `C_p`-byte, zero-padded container `c` of the pinned registered relation-4 profile, the tier policy holds, the caller's circuit pin equals `STMT.root_circ`, and `Rel4TypedVerify` holds on `c`. The dispatcher `verifyBytesAny` now lives in `Fpn2Rel5`. Details below. |
 | [`Fpn2Rel5.lean`](FlashProveNext/Fpn2Rel5.lean) | 35 | `rel5Layout_foldedVecN16`, `rel5Layout_foldedVecN22`, `rel5Layout_disjoint`, `rel5Layout_bounds`, `vecBody_enc`, `parseContainerRel5_encode`, `ipPhase_iff`, `pcsPhase5_iff`, `queryPhase5_iff`, `rel5Check_iff`, **`verifyBytesRel5_refines_typed`**, **`verifyBytesRel5_complete`**, **`verifyBytesRel5_downgrade_resistant`**, **`verifyBytesRel5_injective_on_accepted`**, **`verifyBytesRel5_requires_weight_pin`**, **`verifyBytesRel5_unpinned_rejects`**, `verifyParsedRel5_ok_iff`, **`verifyBytesRel5_eq_verifyParsedRel5`**, `verifyBytesRel5_ok_iff_verifyParsedRel5`, `lookupProfile_foldedVecN22`, `rel5Check_foldedVecN22`, **`verifyBytesRel5_foldedVecN22`**, `verifyBytesAny_spec`, `verifyBytesAny_air_requires_circuit_pin`, `verifyBytesAny_matmul_requires_weight_pin`, `verifyBytesAny_downgrade_resistant` | **Stage 7, relation 5 (`FOLDED_VEC_MATMUL`, spec §5.6) and the relation dispatcher.** `verifyBytesRel5` follows `core/src/folded_vec.rs` step by step (checks 1–12, then 13 `E_CIRCUIT_UNPINNED` / `E_CIRCUIT_PINNED`, 14 `E_ZEROCHECK`, 15 `E_SUMCHECK`, 16 `E_FINAL`, 17 `E_MERKLE` / `E_FOLD`). It accepts `raw` iff `raw` is the canonical `C_p`-byte, zero-padded container `c` of the pinned registered relation-5 profile, the tier policy holds, the caller's weight pin equals `STMT.weight_root`, and `Rel5TypedVerify` holds on `c`. `verifyBytesAny` dispatches on the registered profile's relation (1, 3, 4, 5) like `core/src/verify.rs::verify_bytes`; it moved here from `Fpn2Rel4` (4 of the 35 declarations). Stage 9 adds 6: `verifyParsedRel5` (parse, pin, `rel5Check`) and the proof that `verifyBytesRel5` returns its result on a registered profile, stated concretely for the 64-tile `fpn2-folded-vec-n22-v1`. Details below. |
@@ -106,7 +127,7 @@ Each loop is stated as the relation `RunList` over per-step predicates (`GkrRoun
 * **Soundness of `Rel3TypedVerify`.** No theorem connects acceptance to the statement of spec §5.4.1 (`q_j ∈ [0, Q4)`). That needs: `weightsEval` equals the multilinear extension of the weight vector of §5.4.2–§5.4.4 (so far only executed, not specified); masked fractional-GKR layer soundness; the LogUp identity (available abstractly in `LogUp.lean`, not yet linked); Basefold coset-4 fold proximity and query soundness (`A-PCS`, still a paper assumption in §3); and their round-by-round composition over `F_{p^3}` (`RoundByRound`, `ProtocolBridge` are not yet instantiated for relation 3).
 * **Zero knowledge.** The Libra masks, dummy quarters and reserved blinding cells are verified only as wire fields; the ZK scope of spec §5.4.6 is not formalized.
 * **Shape facts used implicitly.** List lengths of an accepted container (`s` layers with `k` rounds, `T` folds, `Q` queries with `n + 1 − 2t` siblings) follow from the decoder but are not stated as theorems in the bytes-verifier modules (`Fpn2Soundness` states some: for relation 5 `d` rounds, `T − 1` fold roots, `Q` queries; for relations 4 and 5 `Q` queries with `T − 1` committed layers each; sibling counts are stated nowhere); `fpPow`, `fpInv`, `lagrangeEval` are not proved equal to field exponentiation, inversion and interpolation in Stages 1–3 (Stage 4 proves it: `fpPow_toField`, `fpInv_toField`, `lagrangeEval_toField`, §2.2).
-* **Other relations and one entry point.** Relation 2 (`LLM_INFERENCE_V2`) has no Lean verifier. `verifyBytes` (relation 1) and `verifyBytesRel3` each return `E_BACKEND_UNAVAILABLE` on the other's profiles; the single entry point matching the Rust `verify_bytes` is `verifyBytesAny`, introduced in `Fpn2Rel4` (Stage 3) and since Stage 7 in `Fpn2Rel5`, where it also covers relation 5.
+* **Other relations and one entry point.** Relation 2 (`LLM_INFERENCE_V2`) uses `Rel2.verifyBytesRel2` with a caller-supplied descriptor and pins. `verifyBytes` (relation 1) and `verifyBytesRel3` each return `E_BACKEND_UNAVAILABLE` on the other's profiles; the single entry point matching the Rust `verify_bytes` is `verifyBytesAny`, introduced in `Fpn2Rel4` (Stage 3) and since Stage 7 in `Fpn2Rel5`, where it also covers relation 5.
 * **Rust / Python equivalence.** Agreement with `core/src/folded_gkr.rs` and `verifier/python/fpn_verify_ref/folded_gkr.py` is by construction and by the 48 vectors, not by a mechanized proof about those programs.
 
 **What `Rel4TypedVerify O pub prof c` says.** Relation 4 calls the same two hash functions as relation 3 (`Rel4Oracles := Rel3Oracles`). There are a layout (`Rel4Layout`: `g = n − 5`, `K = 2^g`, `S = g + 3`, `T = n/2`), a GKR end state `g`, a zerocheck end state `zf` and a PCS end state `pf` such that:
@@ -162,7 +183,48 @@ Each loop is stated as the relation `RunList` over per-step predicates (`GkrRoun
 * **Layout arithmetic.** `Rel5Layout.log2Exact` searches `k < 32`, matching `is_power_of_two` / `trailing_zeros` on the `u32` field `max_hidden`; `rel5Layout_bounds` states what an admitted layout satisfies (`2^k = max_hidden ≥ 32`, `6 + k ≤ n ≤ 28`). That `Rel5Layout.ofProfile` equals `VecLayout::of` on every profile is by reading, not proved.
 * **Zero knowledge.** Not formalized.
 
-### 2.2 Concrete Goldilocks / $\mathbb F_{p^3}$ Soundness Bridge (M4 Stages 4–6, 8 and 9)
+#### Relation 2 (`LLM_INFERENCE_V2`) typed refinement
+
+**The verifier.** `verifyBytesRel2WithPublic O pol raw rawDesc rawPub` takes hash oracles `O : Rel2.Oracles` (`hFs`, `hMerkle`, and `hDesc` for the descriptor digest), a policy with the circuit and statement pins, the container, the descriptor bytes and the public-input bytes. For relation 2, every loop of the body verifier was rewritten as a structural recursion over a state monad that threads the transcript and a read cursor (`readN`, `iterM`, `collectM`, `squeezeList`, `squeezePositions`, `phaseSchedule`); `checkHeader`, `checkPins` and the public-input and body steps became explicit matches. The order of reads, checks and reject codes is intended to be unchanged; this is checked by `tests/check_rel2_vectors.py`, which agrees with the detached Python verifier on all 12 cases, and is not proved against the previous Lean text.
+
+**Relational semantics.** `Runs m s a s'` says that the computation `m` succeeds from the state `s = (transcript, cursor)` with result `a` and final state `s'`. `runs_bind` and the lemmas for the primitive steps (`runs_read`, `runs_modify`, `runs_liftT`, `runs_need`, `runs_ite` and their bind forms) turn each `do` block into the existential statement of its intermediate values. `Iter` and `Collect` are the relations of the two loop combinators (`runs_iterM`, `runs_collectM`). The reject code of a failed check does not appear in a specification: only acceptance is specified.
+
+**What `Rel2TypedVerify O pol raw rawDesc rawPub acc` says.** There are a registered profile `p`, a decoded descriptor `d` and decoded public inputs `pubIn` such that:
+
+1. `HeaderSpec`: the first 64 bytes parse as an `FPN2` header whose profile id is registered; the caller's profile pin, when given, equals it; the profile is a relation-2 profile; a `REDUCED` profile needs the explicit opt-in; `raw` has exactly `C_p` bytes.
+2. `PinSpec`: no `x_root` pin; the circuit pin is the digest `hDesc rawDesc` of the supplied descriptor bytes and the root carried in the body; the statement pin is the digest carried in the body.
+3. `decodeCircuitDesc rawDesc = .ok d` (the executable canonical decoder; `decodeCircuitDesc_sound_phases` / `_sound_bounds` give its phase and size invariants).
+4. Under a `STANDARD` profile, `standardFloor d ≤ d.queries`: 72 for descriptor version 1, 128 for version 2.
+5. The used body fits and every byte after it is zero.
+6. `PublicSpec`: when the descriptor declares public scalars or sequences, `rawPub` decodes canonically (`FPN2PUB\0`, canonical `< P` values, no trailing bytes) with exactly the declared counts; otherwise `rawPub` is empty.
+7. `Rel2BodyVerify`: from `init(LABEL_V2)` and the cursor at the start of the used body, `BodySpec` holds and ends with every used byte consumed.
+8. `acc` carries the header's profile id, the two pins, the used body length and `C_p`.
+
+**What `BodySpec` says.** `circuit_root`, `stmt_digest` and the `G` group roots are read. The transcript absorbs the header, the two digests and, when the descriptor declares public inputs, the public-input bytes (`preludeAbsorb`). `phaseSchedule` absorbs each phase's group roots and squeezes its challenges. Then, in descriptor order:
+
+* `BatchesSpec` / `BatchSpec` (masked fractional GKR): `root_num = 0`, `root_den ≠ 0`, the layer-0 fraction sum, and the masked layers `1 .. height − 1` as `Iter` over `GkrLayerSpec` (`k` degree-3 rounds from `n + α d + λ G_sum`, the layer equation `eq(r, pt)(n' + α d') + λ g_r = target`), then the leaf equations `batchLeaf` against the last children pair;
+* `SumcheckSpec` (Libra-masked symbolic sumcheck): `z` and the constraint coefficients are squeezed, the masked sum absorbed, `ρ` squeezed, `vars` rounds of degree `degree` from `ρ · g`, and the final equation `Σ_j λ_j C_j(r) + ρ g_r = target`, where each `C_j` is the descriptor AST evaluated by `evalAst` (phase challenges, public scalars and `PublicHorner` included);
+* `PcsSpec` (multi-size layer-injection PCS): per-group claim batching (`GroupBatchSpec`), Step A (`n_max` degree-2 rounds from `λ G_sum + Σ_g μ^g y_g` and the final value `pcsExpect`), the Libra opening and the main chain as two `ChainSpec`s. A `ChainSpec` is `Iter` over `ChainRoundSpec` (rounds with the layer injections of `injectTarget` and the fold roots), the equation `FINAL · weight(rs) = target`, the `Q` squeezed positions, and `Iter` over `QuerySpec`; a `QuerySpec` is `Iter` over `FoldStepSpec` (an authenticated coset `CosetSpec` under `roots[t]`, slot consistency with the previous fold for `t > 0`, the injected group cosets `InjectCosetSpec`, the coset-4 fold) ending at `FINAL`.
+
+Rounds are `RoundSpec` (`g(0) + g(1) = target`; the challenge is squeezed after absorbing exactly the wire bytes of the round; the next target is `g(r)`) chained by `RoundsSpec`. Each specification is proved equivalent to its executable function (`runs_round`, …, `runs_verifyBody`), and `verifyBytesRel2WithPublic_refines_typed` composes them with `checkHeader_ok_iff`, `checkPins_ok_iff`, `checkPublic_ok_iff`, `runBody_ok_iff`, `finishBody_ok_iff` and `verifyDecoded_ok_iff`.
+
+**Consequences.**
+
+* `verifyBytesRel2WithPublic_complete`: an input satisfying the typed predicate is accepted with that claim.
+* `verifyBytesRel2WithPublic_requires_pins`: `pol.xRoot = none`, `pol.circuit = some acc.circuitRoot`, `pol.statement = some acc.stmtDigest`, and `acc.circuitRoot = hDesc rawDesc`.
+* `verifyBytesRel2_downgrade_resistant`: with `pol.allowReduced = false` the accepted profile is `STANDARD` and the query count meets the versioned floor. `rel2WithPublic_v2_requires_q128`: hence `128 ≤ d.queries` under a version-2 descriptor, with no hypothesis on the tier.
+* `verifyBytesRel2_accepted_size`, `verifyBytesRel2_injective_on_accepted`: the only registered relation-2 profile is `fpn2-llm-std-v1` (`rel2_profile_eq`), so an accepted container has its `C_p` bytes; two accepted containers under the same descriptor that agree on header and used body are equal (`zeroPadding_drop`). There is no second accepted encoding, and flipping a padding byte rejects.
+* `phaseSchedule_prefix`: the challenges of a prefix of the phases depend only on the group roots of those phases. A phase-`j` challenge is fixed before any root of a later phase enters the transcript. `phaseSchedule_length`, `phaseSchedule_counts`: one list per phase with the declared number of challenges.
+* `evalAst_publicHorner`, `hornerEval_append_singleton`: the AST node `PublicHorner(seq, phase, idx)` is the Horner value of the public sequence at the phase challenge.
+
+**What this refinement does not prove.**
+
+* The uniqueness theorem is about the container. Relation 2 has no typed container with a codec, so there is no statement "an accepted byte string is the canonical serialization of its parsed value" of the kind `parseContainerRel4_encode` gives for relation 4; canonical field limbs are proved for every value the body reads (`rel2_field_canonical`, §2.5), not for the descriptor or the public-input decoders.
+* `evalAst`, `batchLeaf`, `pcsExpect`, `shiftWeight`, `sparse`, `weights`, `evalLt`, `decodeCircuitDesc` and `decodePublicInputs` appear in the typed predicate as the executable functions. They are not proved equal to the multilinear extensions and encodings the paper assigns to them.
+* The hash oracles are abstract. Nothing is assumed or proved about them in this module.
+* Executable parity is a test, not a proof: `tests/check_rel2_vectors.py` compares the Lean verifier with the detached Python verifier on 12 cases. Four of them run the public-input branch at `Q = 128` (an honest `PublicHorner` proof, a tampered public sequence, a tampered public scalar, missing public inputs).
+
+### 2.2 Concrete Goldilocks / $\mathbb F_{p^3}$ Soundness Bridge
 
 [`Fpn2Soundness.lean`](FlashProveNext/Fpn2Soundness.lean) (187 declarations, Mathlib) gives the field `E` of the soundness layer a concrete definition, proves that the executable verifier computes in it, and instantiates the abstract bounds at it. Write `p = 2^64 − 2^32 + 1` and `E = Fp3Field = AdjoinRoot (X^3 − 2)` over `ZMod p`.
 
@@ -224,7 +286,7 @@ Stage 8 listed two limits of its own statements: `foldField_cubic` assumed the l
 * **Seed map and sampler.** Unchanged: `Rel5Round.ofSpotCheck` takes an arbitrary seed map, no concrete map is constructed, and the deployed sampler is not linked.
 * **Rust / Python mechanical equivalence.** By construction, 33 golden vectors and the 26-case multi-tile fixture; not a mechanized proof. Also not proved: the converse of the transport (field equations imply typed acceptance), although both sides are canonical where it would matter.
 
-### 2.3 Core IR Operator Translation Validation (M4-2, `Fpn2Gadgets`)
+### 2.3 Core IR Operator Translation Validation (`Fpn2Gadgets`)
 
 [`Fpn2Gadgets.lean`](FlashProveNext/Fpn2Gadgets.lean) proves, for six operator families of the gadget IR, that satisfying the constraint implies the integer (or rational / real) relation. The field is `ZMod goldilocks`, $p = 2^{64} - 2^{32} + 1$; the parameters are those of the Python reference: lift bound `min(P, 1 << 62)` of `Program.check_bounds`, `AIR_LIMB_BITS = 7` with the table `[0, 128)`, `RESIDUAL_RMS_FLOOR = 1/1000`. The module has 63 axiom-checked declarations and 9 definitions.
 
@@ -241,7 +303,7 @@ Two kinds of statement appear, and the difference matters. **[G]** marks constra
 
 Eight theorems exhibit data satisfying a hypothesis set: `signed_lift_nonvacuous` (one Plonkish row), `limb7_field_range_nonvacuous` (a tightened 9-bit wire), `bf16_decode_nonvacuous` (`1.0` and the smallest subnormal), `moe_gates_nonvacuous` (`MoeGates` with the margin and `argmax_selected` gates), `topk_tau_schematic_nonvacuous`, `rsqrt_enclosure_nonvacuous`, `gdn_gates_nonvacuous` and `state_step_nonvacuous`. The other theorems have no recorded instance; their hypotheses are sub-cases of these or plain inequalities.
 
-**What M4-2 leaves open.**
+**What `Fpn2Gadgets` leaves open.**
 
 * **Python IR to Lean correspondence.** The Lean hypotheses were written by reading `gadget_ir.py`, `arith.py`, `lower.py` and `microprogram.py`. No tool extracts the `Program` AST into Lean and no theorem says the emitted gates equal `MoeGates` or the two `LimbPlan` gates. A change in the Python emitter is not detected by `check.sh`.
 * **Clauses of `topk_tau` and `attaining_rmx` not covered.** For `topk_tau`: the conclusion states a Boolean bitmap with exactly `top_k` ones and the pairwise $2\tau$ margin; it does not state `indices == sorted(selected)`, although the proof shows that the index cells are strictly increasing and enumerate the selected set. For `attaining_rmx`: one attaining selected argmax and `score ≤ maximum` on the selected set are proved; the weight clauses (`weight > 0` iff selected) and `denominator = Σ weight > 0` are not, and the gates `weight_positive`, `weight_zero`, `denominator` are not in `MoeGates`.
@@ -254,9 +316,11 @@ Eight theorems exhibit data satisfying a hypothesis set: `signed_lift_nonvacuous
 * **Lookup argument.** Table membership of a limb is a hypothesis (`l i < 128`). That the FracLogUp-GKR argument of relation 4 enforces it is the soundness question of §2.2, whose gaps are unchanged.
 * **Completeness.** Only the direction constraint ⟹ relation is proved. That an honest witness satisfies the gates is exercised by the Python tests, not stated in Lean.
 
-### 2.4 End-to-End Instantiation at the Executable Verifiers (M4-3, `Fpn2EndToEnd`)
+### 2.4 End-to-End Instantiation at the Executable Verifiers (`Fpn2EndToEnd`)
 
-[`Fpn2EndToEnd.lean`](FlashProveNext/Fpn2EndToEnd.lean) has 61 axiom-checked declarations (52 theorems and 9 definitions that carry proofs) and 27 further definitions and structures. It contains no `sorry`, no `native_decide` and no `axiom`; `autoImplicit` is off in the file.
+[`Fpn2EndToEnd.lean`](FlashProveNext/Fpn2EndToEnd.lean) has 92 axiom-audited declarations.
+The 61 declarations for relations 4 and 5 are covered in this section. The 31 Relation-2 declarations are
+covered in §2.5. `autoImplicit` is off.
 
 **What it is, in one paragraph.** `Fpn2Soundness` instantiated `ProtocolRBRSpec` at a model whose bad event was defined as the escape event, so the three obligations of the structure held by construction. `Fpn2EndToEnd` defines the bad event from the executable verifier, `badAccept = { a | ∃ claim, verifyBytesRel4 (oracles a) (pub a) prof allowReduced (some root) (proof a) = .ok claim ∧ ¬ Statement claim }`, and builds `ProtocolRBRSpec` for that event from a record of explicit hypotheses, `CryptoAssumptions`. **Every lifetime theorem of this section is conditional on that record. None of them is an unconditional soundness theorem for `verifyBytesRel4` or `verifyBytesRel5`.** The record is a `structure`, passed as an argument: nothing is declared as an `axiom`.
 
@@ -314,7 +378,7 @@ The relation-4 joint mask is the block-triangular additive map on `(Libra mask (
 
 **Outside these theorems:** the non-linear messages (GKR inner-layer messages and the round polynomials as functions of earlier challenges, which rest on the mask-leaf and Libra arguments of `specs/03`), the Merkle openings and query-phase values, the simulation of the random oracle (programming), the map from the deployed prover's randomness to the abstract mask cells, and more than one transcript. The per-transcript rank certificate `require_joint_mask_air` of `specs/11` §5.5 is a Python computation, not a Lean theorem; `hspan` is the Lean-side counterpart of one of the conditions it checks. `ConstrainedMask` is a binding lemma for decoding masks (a row that differs from the honest one passes the multilinear check on at most `2^-186` of the points, `constrained_mask_binding_fp3`); it is a soundness statement and plays no part in the view-independence proof. `BucketSampling` concerns the sampler of the decoding relation and is not used by the relation-4 / relation-5 verifiers; the sampling term of the lifetime bounds comes from `SpotCheck.frac_bad_bound` through `Rel4Round.spot`.
 
-#### Still open after M4-3
+#### Still open after the relation-4 and relation-5 instantiation
 
 1. Fields 6, 10, 11 and 12 of `CryptoAssumptions` for relations 4 and 5, with a concrete `Δ`. Field 12 is the largest: a round-by-round state function for the GKR / zerocheck / Basefold transcript of `verifyBytesRel4`, as `sumcheckRbrSpec` does for one sumcheck.
 2. A model of the Fiat–Shamir oracle from which `oracles`, `st` and `qIdx` are derived instead of given (gap (a) of §2.2: `squeeze_fp3` bias, the `2^192` seed space of the deployed sampler).
@@ -322,19 +386,302 @@ The relation-4 joint mask is the block-triangular additive map on `(Libra mask (
 4. Mechanical extraction of the `AirSystem` from the Python lowering, and of `LiftBounds` from `Program.check_bounds`.
 5. Zero knowledge beyond the linear view of one transcript.
 
+### 2.5 Relation 2 v2: Field Bridge, Soundness Bridge and Zero-Knowledge Simulator
+
+Relation 2 uses the version-2 descriptor and at least 128 queries per opening chain. The executable
+verifier refines to `Rel2TypedVerify`. The field bridge and descriptor semantics prove the
+subresults below. The lifetime theorems take `Rel2CryptoAssumptions`, and the
+zero-knowledge theorem describes the causal mask model `Rel2ZkProtocol`.
+
+#### `Fpn2Rel2Soundness`: relation 2 in `E`
+
+| Group | Declarations | Statement |
+|---|---|---|
+| `PublicHorner` | `rel2_fp_toField`, `hornerPoly`, **`rel2_hornerEval_toField`**, `hornerPoly_append_singleton`, `hornerPoly_coeff`, `hornerPoly_natDegree_le`, `hornerPoly_injective`, **`publicHorner_collision_card_le`**, `publicHorner_collision_prob`, `rel2_publicHorner_binding` | The executable `hornerEval toks r` is `(hornerPoly toks).eval r` in `E`, with `hornerPoly toks = Σ_i tok_i X^(L−1−i)`. Two different token sequences of the same length `L`, all tokens `< p`, have equal Horner values on at most `L − 1` challenges: a fraction `≤ 2^-106` of `E` for `L ≤ 2^85` (the wire format caps a sequence at `2^32`). If the verifier's Horner value of the public sequence equals that of a different sequence at the challenge, the challenge is in that set. Sequences of different lengths are not covered: leading zero tokens do not change a Horner value. |
+| What a run reads | `rel2_readN_succ`, `rel2_readN_zero`, `rel2_readN_length`, `rel2_readN_forall`, `rel2_field_canonical`, `rel2_fields_canonical`, `rel2_atF_canonical` | `readN n` returns `n` values; every field element read from the body has canonical limbs. |
+| Typed specifications in `E` | **`rel2_round_field`**, `rel2_rounds_field`, **`rel2_batch_root_field`**, **`rel2_foldStep_field`**, `rel2_chain_final_field`, `rel2_sumcheck_final_field` | A `RoundSpec` with `1 ≤ degree` gives a polynomial `g` of degree `≤ degree` with `g(0) + g(1) = target` and next target `g(r)`. A `BatchSpec` gives `root_num = 0`, `root_den ≠ 0` and the layer-0 fraction equations. A `FoldStepSpec` gives the next folded value as `fold4Field` of the combined coset at the two challenges of the layer (given `rel3IotaInv = some ι⁻¹`). The `FINAL` equation of a chain and the final symbolic equation of a sumcheck hold in `E`. |
+| The `Q ≥ 128` bound | `rel2_unique_decoding_radius`, `rel2_query_miss_q128`, **`rel2_query_miss_le`**, `rel2_query_miss_q72_insufficient` | `(1 − 1/8)/2 = 7/16`. `(9/16)^Q ≤ 2^-106` for every `Q ≥ 128`, and `(9/16)^72 > 2^-106`: the version-1 floor does not reach the per-round budget in the unique-decoding regime. |
+| Round model | `Rel2Ans`, `Rel2Round`, `Rel2Round.esc`, `Rel2Round.isSpot`, `rel2_alg_lift`, `rel2_seed_esc_card_le`, `rel2_query_esc_card_le`, **`rel2Round_esc_card_le`** | The answer space is one challenge in `E`, `k` spot-check seeds and `q` query-position seeds. A round is a sumcheck round of degree `≤ 16` (`SumcheckSound.badSet`), an invalid lookup of `≤ 2^29` fractions (`LogUp.pole_or_harmonic_card_le`), a nonzero polynomial of degree `≤ 2^32`, a spot-check sampling round with bad-seed density `≥ σ` (`SpotCheck.frac_bad_bound`), or a query round with bad-position density `≥ 7/16`. For `q ≥ 128` every escape set has density `≤ 2^-106`, or `(1 − σ)^k + 2^-106` for a spot-check round. |
+
+#### Decoded circuit semantics
+
+[`Fpn2Rel2Semantics.lean`](FlashProveNext/Fpn2Rel2Semantics.lean) interprets the same
+`Rel2.CircuitDesc` that the byte verifier decodes. `Rel2Game.accept_inputs` fixes the public inputs,
+group roots and phase challenges to those read or computed from the accepted bytes.
+`Opening.Binds` requires each supplied word to recompute to its group root under the coset-four
+Merkle layout and the encoded cells to be within distance `7/16` of that word. The codeword
+definition uses Boolean evaluations, a Möbius transform and rate-1/8 Reed–Solomon evaluation.
+
+| Proved declaration | Scope |
+|---|---|
+| `viewVals_eq_of_claims`, `sumcheck_terminal_of_openings` | Correct linear openings of the placed witness cells give the guarded AST inputs and the Libra mask in the actual symbolic sumcheck terminal equation. |
+| `zerocheck_row` | A full equality selector isolates one Boolean row. The lemma applies to the factored form of a zerocheck. |
+| `ir_correspondence` | The initial unbatched sumcheck claims and vanishing cleared lookup numerators at injective tuple fingerprints imply `WeldedInference`. This checks every AST marginal at every Boolean equality selector and the signed multiplicity balance of every original `(table ID, tuple)` in each batch. |
+| `lookup_gamma_escape` | For a fixed batch with an invalid signed balance and injective tuple fingerprints, at most `2T` values of gamma are poles or make the weighted harmonic check vanish, for `T` distinct tuples. |
+| `rel2_round_false_to_true`, `rel2_round_escape_fraction` | A typed sumcheck round with a false starting claim can reach a true claim only at a root of the difference from the honest polynomial. Given the matching honest degree bound, the fraction is at most `d/p³`. The verifier reads degree `d ≤ 16` for symbolic sumchecks, `d = 3` in GKR layers, and `d = 2` in PCS chains. `rel2_gkr_gate_degree` derives degree three for the gate from affine child and equality polynomials and a cubic Libra term. |
+| `rs_unique_rate_eighth`, `rs_group_unique` | Any two degree-< dimension Reed–Solomon polynomials within `7/16` of one word are equal. This also holds on the verifier's initial subgroup domain and for two decoder certificates of the same group word (`Opening.decoder_unique`). |
+| `pcs_constant_final_escape` | If every constant satisfying the terminal scalar equation agrees on at most `9/16` of the original paths, the matching final scalar passes `Q ≥ 128` independent uniform queries on at most a `2^-106` fraction of vectors. |
+| `merkle_opening_collision` | Different cosets authenticated under one root at the same position and depth imply a collision among the hash frames computed by those openings, under the 32-byte wire shape. |
+| `rom_fresh_collision_card_le` | In an ideal model with `n` distinct first queries and fresh uniform outputs in `H`, any repeated output has probability at most `n² / |H|`. |
+
+The [descriptor encoder](../prover/fpn_prover/backend/relation2.py) inserts `EqZc` into the polynomial
+terms of zero and partial-sum constraints and emits the ASTs in cube-size order. The
+[source circuit](../prover/fpn_prover/circuit/llm_v3.py) puts prompt and reply checks in
+`tok.ar_*` and `tok.av_*` (including `PublicHorner`), DFA transitions in `tok.dfast_chain` and
+`vdfa.*`, and the embedding and final-normalization links in `emb.*` and `gen.fn_*`.
+Range-check recompositions are emitted as ASTs, and their lookup rows as signed blocks with the
+numeric table IDs assigned by the [GKR batch planner](../prover/fpn_prover/backend/folded_engine.py).
+The descriptor drops text tags, table names, and row roles. Lean evaluates the encoded
+equations and balances directly. A mechanized source-label map, an integer/native inference
+refinement and a binding from all pre-committed trace blocks to the sampled circuit slots
+remain open. A per-pool bad-block fraction requires the latter correspondence.
+
+#### Native folds, ordered lookup challenges and trace draws
+
+[`Fpn2Rel2Analysis.lean`](FlashProveNext/Fpn2Rel2Analysis.lean) proves the following local
+results from field equations and finite counting.
+
+| Proved declaration | Scope |
+|---|---|
+| `fold4_codeword`, `foldStep_codeword`, `injectionDomain_eq`, `injectedPolynomial_degree` | For a polynomial of degree < `4m`, the four residues of its coefficients give the folded polynomial of degree < `m`. The typed step evaluates it at the next native subgroup point when the authenticated combined coset evaluates the current polynomial. A size-`ng` group's native subgroup coincides with the main-chain subgroup at layer `(n-ng)/2` for aligned sizes. Injection preserves the current degree bound. With exact combined codeword evaluations at each opened coset, the same recurrence gives the dimension-one terminal constant in `query_final_of_exact_layers`. |
+| `fold_pair_escape`, `weighted_fold_agreement` | For fixed four-coefficient differences on `N` cosets, each nonzero difference vanishes on at most `2|E|` pairs of fold challenges. The weight agreeing after a fold can exceed the weight agreeing on all four coefficients only on a fraction at most `2N/|E|` of pairs. Weights can count original paths surviving into each coset. The candidate coefficients must be fixed before the challenges. |
+| `Opening.decoder_binds_cells` | Two radius-7/16 decoder certificates of the same authenticated word have equal canonical Boolean witness cells on the declared cube. The polynomial coefficients give the Möbius transform, which is injective on that cube. |
+| `lookupTuplePoly_inj`, `lookup_gamma_beta_escape` | Canonical table IDs and constant arity within each table imply injectivity of the tuple polynomials. For fixed rows of an invalid lookup with `T` distinct keys and maximum width `w`, at most `(wT² + 2T)|E|` of the `|E|²` pairs `(γ,β)` create a tuple collision, a pole or a zero of the cleared numerator. The joint count uses the order in `checkBatches`. The decoder reads the table ID as a u64. Canonical IDs and consistent arity are compiler obligations for the descriptor under analysis. |
+| `squeeze_position_fiber`, `challenge_raw_escape_card_le` | Each position in `squeezePositions` has the same number of eight-byte preimages. An algebraic escape set of `D` canonical triples has at most `D(floor(2^128/p)+1)^3` preimages in a fresh 48-byte uniform squeeze. Its mass is at most `D(1/p+2^-128)^3` for the actual Goldilocks modulus. |
+| `prepared_prefix_lazy`, `ideal_state_guess_card_le` | Strict-prefix preparation implies the coordinate-replacement equality. In an ideal random oracle, `N` fresh queries and at most `B` prefix-dependent guesses of each output give a state-guess bound `NB/|H|`. With `rom_fresh_collision_card_le`, the ideal counts give `(N²+NB)/2^512` for transcript collisions and covered guesses, and `M²/2^256` for collisions among `M` fresh Merkle outputs. For `N,B,M ≤ 2^64` these expressions are at most `2^-383` and `2^-128`. They require the stated events and query limits in the ideal experiments. |
+| `canonical_draw_remainder`, `traceDrawFrame_injective` | The Goldilocks draw equations, with unsigned limb ranges and the high-word cap, imply the exact integer quotient and remainder. Production slot addresses in domains 22, 23 and 24 give distinct 12-word Poseidon2 inputs at a fixed public seed, for either fixed FFN layout. |
+| `hash_grade_40_bad_accept_card_le` | For a fixed trace, independent uniform complete draws and local checks that reject every bad draw, the event that all slots pass and some applicable pool has `2·badCount ≥ poolSize` has mass at most `2^-42`. Attention and FFN each use 42 prefill and 42 decode slots. Generation uses 42 slots. The bound follows by choosing one fixed half-bad pool. |
+
+The [trace statement builder](../prover/fpn_prover/runtime/full_trace_commit.py) includes the
+trace root in `C_pre` and computes `spot_seed` using `C_pre` and, in post-commit mode, the
+external challenge. It publishes four reduced seed limbs at public scalar indices 8–11.
+The [draw gadget](../prover/fpn_prover/circuit/llm_v3_gadgets.py) uses the limbs, draw index,
+domain and tag 3 in the [Poseidon2 frame](../prover/fpn_prover/circuit/poseidon2_merkle.py).
+Attention uses index `8s+j`, dense FFN uses `4s+j`, unified FFN uses `8s+j`, and generation
+uses `s`. The Rust and detached Python Relation-2 verifiers use the public vector and the
+descriptor through the statement pin and the decoded AST and lookup checks. The compiler
+and commitment refinement still needs to show that sampled coordinates and their moduli
+address the authenticated full-trace records, and that a detectable bad block forces
+a decoded constraint failure. The ideal pool result takes a distribution of independent
+uniform complete draws. Instantiating it requires the joint law of the nested modular draws
+from the ideal-permutation model. The 42-slot count gives a per-attempt bound. A
+`2^64`-attempt NI union bound with those slots is vacuous, while the separate NI budget
+uses 105 slots per pool.
+
+#### Composition on the executable Relation-2 predicates
+
+[`Fpn2Rel2Composition.lean`](FlashProveNext/Fpn2Rel2Composition.lean) connects commitment records,
+full runs of rounds and the wire terminal check.
+
+| Theorem | What Lean derives from its stated inputs |
+|---|---|
+| `LoggedCosetTree.word_root`, `opening_binds_of_logged_decoding` | Reverse traversal from a group digest uses the actual tagged hash frames. A complete traversal yields a canonical word at indices `i + s·2^(n+1)` and recomputes the exact root. A canonical decoding within radius 7/16 gives `Opening.Binds`. The earlier `Opening.decoder_binds_cells` identifies its cells uniquely for the same word. |
+| `RoundsSpec.escape_of_false_start` | In the full typed round list, a false start and a true terminal value give a nonzero discrepancy of degree at most the wire degree. The witness includes the actual state, read evaluations and challenge, and the typed runs before and after that step. The honest partial-sum model supplies value, split and extension equations and a degree bound. The same loop is used by ordinary sumcheck, masked GKR layers and PCS Step A. |
+| `ChainSpec.final_const_of_exact_layers` | A successful query in an actual chain with exact codeword layers yields the constant of the injected recurrence. Substituting that constant into the wire's last weighted equality proves the corresponding terminal equation. This applies to the standalone Libra chain and the main chain with injections. |
+| `prefix_fold_agreement_card_le` | Across `N` independent uniform challenge pairs, with each candidate and its at-most-`L` cosets computed from the strict prefix, the fraction of runs in which a canonical coefficient discrepancy cancels and thereby improves any nonnegative weighted agreement is at most `N·2L/p³`. Weights may depend on the later transcript and surviving paths. |
+| `cached_oracle_failure_card_le` | Cache replay assigns a frame its earliest recorded answer. In an ideal raw-output space of size `H`, a collision between distinct cached frames or a hit on a list of at most `B` guesses prepared from the strict prefix has fraction at most `N(N+B)/H` for `N` coordinates. |
+
+For ideal raw 512-bit Fiat–Shamir outputs and `N,B ≤ 2^64`, the last expression is at most
+`2^-383`. For collisions alone with `N ≤ 2^64` ideal raw 256-bit Merkle outputs, it is at most
+`2^-128`. Applying these counts requires covering the actual fresh queries and their budget.
+The game's field-valued answer space has a different distribution from the raw byte caches.
+For a prepared fold candidate with `L ≤ 2^29` and `N ≤ 2^64`, the fourth expression is below
+`2^-97` since `p³ > 2^191`. The estimate concerns the specified cancellation event.
+
+The wire absorbs the current PCS root before the fold challenges and the next root after them.
+A qualifying near codeword for a later root may consequently depend on the same challenges.
+The remaining proximity step must prove preservation of agreement on surviving original paths,
+with their induced weights, through those adaptive roots and layer injections. This is the
+correlated-agreement step for Reed–Solomon Basefold. Once a doomed chain has pass density at
+most 9/16, `pcs_constant_final_escape` gives the `(9/16)^Q` miss bound.
+[Reed–Solomon Basefold analysis](https://opencryptology.org/2024/1571).
+
+#### Remaining premises and lifetime bounds
+
+`Rel2Game k q Qn` fixes descriptor bytes that decode to a v2 descriptor with `q` queries and
+a policy with reduced security disabled. The sample space `Sample2 k q Qn` is
+`Fin Qn → Rel2Ans k q`. Each sample determines the oracles, proof and public bytes.
+`G.badAccept` counts acceptance by `verifyBytesRel2WithPublic` without a root-bound opening
+satisfying the decoded relation under the accepted public inputs and phase challenges.
+
+| Input of `Rel2CryptoAssumptions` | Exact obligation |
+|---|---|
+| `prepare` | Produce the escape test for fresh index `j` from indices strictly below `j`. `Rel2CryptoAssumptions.ro_lazy` proves invariance to replacement at `j`. The accepted wire rounds still need to be assigned to these slots. |
+| `FailRO`, `ro_bound` | Supply an event of cardinality at most `Δro · |Rel2Ans k q|^Qn`. The missing reduction identifies the actual frames and answers, replays cache hits and ratchets, assigns each wire squeeze to its fresh output and bounds failures of that coupling. |
+| `FailMerkle`, `merkle_bound` | Supply an event of cardinality at most `Δmk · |Rel2Ans k q|^Qn`. Conflicting openings at one position imply a collision. A valid path can also carry an opaque sibling digest. It does not certify that the sibling's preimage, or all of its descendants, occur in the log. |
+| `FailProx`, `prox_bound` | Supply an event of cardinality at most `Δpx · |Rel2Ans k q|^Qn`. The adaptive path-density argument and query law are needed to prove this mass. |
+| `commitLog`, `log_complete` | On every accepted run outside the union, every root in the prelude has a complete `LoggedCosetTree` in the supplied log, with actual leaf and node frames. The coupling of the supplied log to the adversary's strict prefix is a separate obligation. |
+| `decodedCells`, `decode_near` | On the same runs the supplied cells are canonical and encode a word within distance 7/16 of the recovered group word. Uniqueness for that word gives no existence statement. `Rel2CryptoAssumptions.extract_binds` combines this with log completeness to derive `Opening.Binds`. |
+| `R`, `tail`, `qIdx` | Supply the number of rounds, truth of later claims and fresh-query index of each round. The first claim is the concrete `InitialClaims` predicate. |
+| `pcs_proximity_final` | Each typed acceptance outside the union implies `claimAt (Fin.last R)`. The terminal check on exact layers supplies a field identity. It remains to connect proximity of all required words, both chains and batching to the final claim. |
+| `rbr_round_analysis` | On the same runs every false-to-true transition at `r` places `a (qIdx a r)` in the prepared escape set. The accepted descriptor caps the advertised sumcheck degree. Its AST and view interpretation still need to be shown to satisfy that degree. The signed lookup numerator must be connected to the typed masked GKR root with canonical IDs, fixed key widths and cancelling masks. The RLC and PCS transitions and their challenge assignment also remain open. |
+
+`Rel2.ir_correspondence` gives the starting implication. The general bound is
+`Δro + Δmk + Δpx + Qn · ((1 − σ)^k + 2^-106)`. For `q < 128` the event is empty.
+`fpn2_rel2_v2_welded_inference_soundness` takes `k = 105`, `σ = 1/2`, `Qn ≤ 2^64` and
+`Δro + Δmk + Δpx ≤ 2^-42` and yields at most `2^-40` for the decoded descriptor.
+
+`fpn2_rel2_v2_hash_grade_40_soundness` uses a product of the proof-oracle sample space
+and independent uniform complete draws for a fixed trace, 42 per applicable pool. For every
+draw vector the proof game must meet the premises above and prepare only algebraic and PCS
+rounds. The proof-only bound is then `2^-42 + 2^64·2^-106 = 2^-41`. The additional premise
+`hslots` says that an acceptance with a satisfying decoded witness rules out a bad block at
+every supplied slot. The fixed-trace counting theorem contributes at most `2^-42`, giving
+`3·2^-42 ≤ 2^-40`. Every acceptance outside the combined event has a root-bound satisfying
+witness and `2·badCount < poolSize` in every applicable pool. The theorem still takes the
+complete uniform draw law and `hslots` as inputs. Applying it to production needs the
+`C_pre` and external-challenge binding, the joint law of Poseidon2 outputs and modular
+coordinates, and the compiler proof linking those coordinates and detected failures to
+authenticated fixed-trace leaves.
+
+#### Joint tail rank (`MaskJoint`, `Fpn2EndToEnd` §7)
+
+A committed group keeps `ℓ = tailLength Q` uniformly random cells at the top of its vector; `rel2_tailLength_ge` gives `4 Q + 16 ≤ tailLength Q`. The verifier sees, of a group, `m ≤ 4 Q` codeword values and one multilinear evaluation.
+
+* `upper_block_rs_surjective`: for a codeword `x ↦ Σ_idx v_idx x^idx`, the cells `off, …, off + ℓ − 1` map onto any `m ≤ ℓ` opened values at distinct nonzero points.
+* `rs_eval_joint_surjective`: for `m < ℓ` distinct points with nonzero scalings and an evaluation row `e` with `Σ_j Z.coeff j · e_j ≠ 0`, where `Z = Π_i (X − x_i)` (`vanishingPoly`), the tail cells map onto the joint view of the `m` opened values and the evaluation. `vanishingPoly_coeff_sum`: the coefficient vector of `Z` is invisible to every opened value.
+* `tailEqRow_dot`, `tailKernelTable_ne_zero`, **`tail_degenerate_card_le`**: with the tail cells placed injectively on the cube and the row `e_j = eq(z, idx j)`, the pairing is a multilinear extension of a nonzero table, so at most `nv · |E|^(nv−1)` evaluation points `z` are degenerate (`ConstrainedMask.mle_diff_zero_card_le`): a fraction `nv / |E|`. **`tail_joint_surjective`**: at every other point the joint view of the group is uniform and independent of its data cells.
+
+The condition on `e` is sufficient for joint surjectivity. It is not shown to be necessary. The model of the codeword as `Σ_idx v_idx x^idx` with the tail at consecutive indices is a hypothesis about the encoding; it is not derived from the prover.
+
+#### The multi-round simulator (`MaskJoint`, `Fpn2EndToEnd` §7)
+
+`MaskJoint` extends the causal multi-round argument to masking maps that depend on the transcript prefix. For round maps `L i t : G i →+ H i` and shifts `A i w t`, both functions of the strict prefix (`IsCausalHom`, `IsCausal`), `evalTranscriptDep A L w r` is the unique transcript with `t i = A i w t + L i t (r i)` (`evalTranscriptDep_eq_iff`). `honestProb A L w t` is the probability over uniform masks that the prover with witness `w` outputs `t`; `simProb t = 1 / |Π_i H_i|` is the uniform simulator.
+
+* `multiround_dep_card`, `multiround_dep_independent`, **`honestProb_eq_simProb`**: at a transcript along which every `L i t` is surjective, the number of mask tuples producing it is `|Π G_i| / |Π H_i|` for every witness, so the honest probability equals the simulator's.
+* **`honest_sim_dist_le`**: if this holds on a set `Good`, then `Σ_t |honestProb w t − simProb t| ≤ 2 · |Goodᶜ| / |Π H_i|`.
+* `honestProb_eq_simProb_all`: with no degenerate transcript the two distributions are equal. `postprocess_dist_le`: the bound survives any function of the transcript.
+
+`Fpn2EndToEnd` instantiates this at the masks of relation 2. `Rel2ZkRound` has four shapes: `libra n d` (a Libra-masked sumcheck; mask map `libraPhi n d ρ`, non-degenerate when `ρ ≠ 0`), `tail ℓ m` with `m < ℓ` (a group opening; `tailHom`, non-degenerate under the conditions of `rs_eval_joint_surjective`), `claim z` (one view claim blinded by `z` cells; `dotHom`, non-degenerate when the weights are not all zero) and `pad c` (the one-time pad of the main chain by the uniform group `B`; the identity). `Rel2ZkRound.maskHom_surjective` proves each mask map surjective at non-degenerate challenge data. `rel2ZkShape d claimCells` lists the rounds of a proof from the descriptor `d`: the masked GKR layers and one claim per view of each batch, the cube and one claim per view of each sumcheck, Step A, one tail opening per group and one for the Libra group, and the pad of `2^n_max` cells. A `Rel2ZkProtocol W` is a shape, a causal challenge map `chal` and a causal witness shift `shift`.
+
+| Declaration | Statement |
+|---|---|
+| `rel2_v2_zk_witness_independent` | At a non-degenerate transcript the number of mask tuples producing it is the same for any two witnesses. |
+| **`rel2_v2_zk_simulator_indistinguishable`** | For every witness `w`: (1) `P.honest w t = P.simulator t` at every non-degenerate `t`; (2) for every set `Good` of non-degenerate transcripts, `Σ_t |P.honest w t − P.simulator t| ≤ 2 · |Goodᶜ| / |T|`; (3) if every transcript is non-degenerate, `P.honest w = P.simulator`. |
+| `rel2_v2_zk_view_indistinguishable` | The bound (2) for the output distribution of any function of the transcript. |
+| `rel2_v2_zk_simulator_public`, `Rel2ZkProtocol.simulator_uniform` | The simulator is the uniform distribution on the transcript space, and two protocols on the shape of the same descriptor (`Rel2ZkProtocol.ofDesc`), with different witness types, shifts and challenge maps, have the same simulator. |
+
+**What the simulator theorem does not cover.**
+
+* It is a theorem about `Rel2ZkProtocol`. That the deployed prover's messages have the form `shift + maskHom(challenge data)(fresh mask)`, with the shapes of `rel2ZkShape`, is not derived from the prover's code. `claimCells` is a parameter: which cells of a column are random is a prover convention, not a descriptor field.
+* The distributions are equal only at non-degenerate transcripts. The mass `|Goodᶜ| / |T|` of the degenerate ones is not bounded by a theorem: `chal` is an arbitrary causal function of the prefix, not a random oracle. The per-round facts are `tail_degenerate_card_le` (a fraction `nv / |E|` of evaluation points) and, for a Libra round, the single value `ρ = 0`. Repeated query positions are outside the model: a `tail` round requires distinct opened points, and a view at repeated positions is a function of the view at the distinct ones (`rel2_v2_zk_view_indistinguishable` then applies to it).
+* Merkle roots are not part of the model's transcript. Hiding of the commitments, the programming of the random oracle, and more than one proof are outside Lean.
+
+#### Remaining implementation correspondence
+
+The table above lists the open soundness premises. Additional source-level obligations are
+the compiler refinement to the descriptor, trace commitment and pool sampling, and parity
+between the executable verifier implementations. The zero-knowledge side still needs a
+derivation of `Rel2ZkProtocol` from the prover, a bound on the degenerate mass in the random
+oracle model, and commitment hiding.
+
+### 2.6 v2.1 Security Modules: Stratified Daily Tier, Folded GEMM, Tolerance Box, Variant A
+
+Four modules hold the algebra and the counting behind the v2.1 design: a daily tier that samples every weight tensor as its own stratum, an audit tier that checks every GEMM cell through a field-random fold and a per-cell relative box, and a sampling layer on canonical integer logits ("variant A"). They carry 95 axiom-checked declarations and 11 definitions (`FoldGemm.powPoly`; `L2Sketch.sym`, `proj`, `sketchSq`, `lowTailCount`, `lowTailProb`, `oneHot`, `twoHot`, `oneSq`, `twoSq`; `VariantA.ExactChecks`).
+
+These are statements about the arithmetic of the protocol. None of them is a soundness theorem for a v2.1 verifier: the v2.1 circuits are not connected to an executable Lean verifier, and every measured quantity (bad-unit fractions, calibration) and every cryptographic bound enters as a hypothesis. The paragraphs under each module list what is reused, what is proved, and which premises remain. Declarations live in the namespaces `FlashProveNext.StratifiedDaily`, `FlashProveNext.FoldGemm` (file `FoldGemmSoundness.lean`), `FlashProveNext.RelBox` and `FlashProveNext.L2Sketch` (file `L2SketchOrRelBox.lean`) and `FlashProveNext.VariantA` (file `VariantASampling.lean`); qualified names below use the namespace.
+
+| File | Decls | Key Theorems | Statement |
+|---|---|---|---|
+| [`StratifiedDaily.lean`](FlashProveNext/StratifiedDaily.lean) | 9 | **`stratified_miss_le`**, `k64_covers`, `k192_covers`, **`kReq_strat_iff`**, **`token_local_miss_ge`**, `cumulative_miss`, `pooled_dilution`, `unit_bad_of_cell_bad`, **`daily_tier_soundness`** | **Per-tensor stratified sampling.** If some non-empty stratum has a bad-unit fraction $\ge \beta_s$, the seeds whose draws all land on good units have density $\le (1-\beta_s)^{k_s} + k_s C_s / 2^h$; $(41/64)^{64} \le 2^{-41}$ and $(55/64)^{192} \le 2^{-41}$; $(1-\beta)^k \le \varepsilon \iff \lceil \ln\varepsilon / \ln(1-\beta) \rceil \le k$; Bernoulli lower bound $1 - k\varphi \le (1-\varphi)^k$ for per-draw bad probability mass $\varphi$ (for the finite seed map $\lfloor x C / 2^h\rfloor$ with $C \nmid 2^h$, unit-count fraction differs from hit probability mass by up to the per-unit fiber bias); bad-accept density $\le \Delta + \delta + Q\bar\varepsilon$ with $\delta$ the density of the abstract `Miss` set. |
+| [`FoldGemmSoundness.lean`](FlashProveNext/FoldGemmSoundness.lean) | 11 | **`fold_power_zero_card_le`**, **`power_combo_zero_card_le`**, `geometric_iff`, `main_identity`, **`gemm_int_of_field`**, **`wraparound_witness_exists`**, `powPoly_eval`, `powPoly_coeff`, `powPoly_natDegree_le`, `powPoly_ne_zero`, `eval_zero_card_le` | **Field-random Freivalds fold of a GEMM.** For $D \ne 0$ at most $((n-1)+(T-1))\,|F|$ of the $|F|^2$ pairs $(\alpha,\beta)$ satisfy $\sum_{i,j}\alpha^i\beta^j D_{ij} = 0$; for $d \ne 0$ at most $K-1$ values $\gamma$ satisfy $\sum_k \gamma^k d_k = 0$; the gates $pa_0 = 1$, $pa_{i+1} = \alpha\,pa_i$ hold iff $pa_i = \alpha^i$; with $u = W^\top pa$, $v = X^\top pb$ the `main` equation is the vanishing of the folded difference $Y - WX^\top$; inside the committed ranges $y \equiv \sum_k w_k x_k \pmod p$ is an integer equation; for a single nonzero weight row $w$ over $\mathbb F_p$, the linear map $x \mapsto \langle w, x\rangle$ is surjective onto $\mathbb F_p$. |
+| [`L2SketchOrRelBox.lean`](FlashProveNext/L2SketchOrRelBox.lean) | 62 | **`relbox_of_limbs`**, **`limbs_of_relbox`**, **`relbox_gemm_cell_sound`**, `requant_error_le`, `rne8_rel_error`; `sketch_moments`, `second_moment_eq`, **`fourth_moment_eq`**, **`fourth_moment_le`**, `l2_ball_admits_any_direction`, `l2_vs_box_gap`; **`kronecker_count`**, `gf_pow`, `card_pushforward`, **`twoHot_single_dist`**, `oneHot_single_dist`, **`oneHot_lower_tail_le`**, `oneHot_lower_tail_gt_74`, **`twoHot_lower_tail_gt`**, **`oneHot_bound_not_universal`**, `oneHot_lower_tail_le_1024`, `oneHot_lower_tail_gt_307_1024`, `twoHot_lower_tail_gt_1024`, **`oneHot_bound_not_universal_1024`** | **Per-cell relative box** (load-bearing): integer limbs $s^\pm \ge 0$ with integer gate equations $2A = s^+ + s^- - 2S(c+2)$, $2SE = s^- - s^+$, $Y = (1-2\,\mathrm{sgn})A$ force $S\,|E| \le |Y| + S(c+2)$, and every cell inside the box has unbounded non-negative integer witnesses $s^\pm \in \mathbb Z_{\ge 0}$; composed with the modular lift, a satisfied integer encoding puts $Y$ inside the box of the exact integer inner product. **$\ell_2$ sketch** (the design does not use it): exact second and fourth moments of one $\{0,\pm1\}$ row, $\mathbb E\langle\pi,w\rangle^4 = \tfrac34\Vert w\Vert_2^4 - \tfrac14\Vert w\Vert_4^4$; an $\ell_2$ budget admits a perturbation in any direction. **Two-coordinate counterexample** (details below): the 1-hot binomial constant is not a lower-tail bound for general vectors. |
+| [`VariantASampling.lean`](FlashProveNext/VariantASampling.lean) | 13 | **`argmax_of_selected_row`**, **`topk_member_of_count`**, `sign_of_offset_range`, `sureAbove_self`, `sureRest_self`, **`sure_exact_iff`**, **`poss_exact_iff`**, `bucketMass_pos_of_pos`, `bucketPrefix_le_strictPrefix_of_lt`, **`exact_bucket_sample_exists`**, **`exact_bucket_sample_unique`**, `band_accept_iff`, **`canonical_logit_lift`** | **Sampling layer on canonical integer logits.** $z^{sel} = z_u$ and $z^{sel} - z_v \ge 0$ for all $v$ make $u$ a maximiser; for $k \ge 1$, at most $k-1$ unmarked tokens bound the count of tokens strictly above $u$ to $< k$ (ties at the boundary are all permitted unless a tie-breaker is added); at $w^{lo} = w^{hi} = w$ both witness-free envelopes of `BucketSampling` equal the per-token nucleus; given fixed $(X, \mathrm{score}, u_{48})$ with at least one positive-mass bucket and pairwise distinct scores on positive-mass buckets, `ExactChecks` accepts a unique pair $(b, t)$; the tolerance-band check accepts $w$ iff $z_v - r_v \le z_w + r_w$ for every other $v$; canonical logits do not wrap modulo $p > 2^{49}$. |
+
+#### `StratifiedDaily`: per-tensor sampling
+
+**Reused.** In the proofs: `RoundByRound.multi_pool_map_le` (strata with empty-stratum bypass and the bias of the seed map $x \mapsto \lfloor x\,C / 2^h \rfloor$) gives `stratified_miss_le` by taking one stratum per weight tensor, and `RoundByRound.rbr_lifetime_soundness` applied to the union `Fail ∪ Miss` gives `daily_tier_soundness`. Applicable without change and not restated: `SpotCheck.grind_frac_bound` and `Grinding.adaptive_grind_real` for the non-interactive tier, with the per-attempt bound of `stratified_miss_le`.
+
+**Proved here.** The sampling-miss upper bound of the daily tier (`stratified_miss_le`, including the finite-map bias $k_s C_s / 2^h$) and the abstract composition bound $\Delta + \delta + Q\bar\varepsilon$ (`daily_tier_soundness`); the two anchors of the sample-count table; the exact least sufficient $k$ for a given $\beta$ and $\varepsilon$ (`kReq_strat_iff`, the single-pool analogue of `LifetimeSoundness.kSuff_iff_kReq_le`); and two ideal-draw lower bounds, `token_local_miss_ge` and `pooled_dilution`. Under ideal independent draws where each draw hits a bad unit with probability mass $\varphi$, all $k$ draws miss with probability $(1-\varphi)^k \ge 1 - k\varphi$ (the machine-checked reason the daily tier may not be described as full coverage). For the actual finite seed map $x \mapsto \lfloor x\,C/2^h\rfloor$, fibers of individual units can differ in size by $1$ when $C \nmid 2^h$ (e.g., $h=2, C=3, k=1$ with bad unit $0$ has unit fraction $1/3$ but hit probability $1/2$ and miss probability $1/2 < 2/3$), so applying `token_local_miss_ge` uses the per-draw hit probability mass $\varphi$, or includes the finite-map fiber bias when stated in terms of unit-count fraction.
+
+| Remaining premise | Where it enters | Obligation |
+|---|---|---|
+| Commitment binding (`A-CR`) | `Fail`, `hFail` of `daily_tier_soundness` | The opened values are the values bound by the pre-commitment; the failure set has density $\le \varepsilon_{CR}$. Not proved in Lean. |
+| Seed freshness (`A-RO`, post-commit seed) | `Fail`, `hFail` | The sampling seed is independent of the pre-commitment; the failure set has density $\le Q_H\,2^{-256}$. Not proved in Lean. |
+| A sampled bad unit dooms the proof | `hpath` | When a bad unit is drawn, the typed verification predicate is false on the extracted witness, so acceptance passes through an escape set. This needs a round-by-round analysis of the v2.1 circuits at the level of `Fpn2Rel2Analysis`; it does not exist yet. |
+| Event correspondence between game `Miss` and stratified draws | `Miss`, `hMiss` of `daily_tier_soundness` | `stratified_miss_le` bounds seed tuples in the stratified draw space, whereas `daily_tier_soundness` takes an abstract oracle-transcript set `Miss` with density $\le \delta$. Connecting the two requires proving the distribution correspondence from oracle transcripts to the stratified draw tuple and that `Miss` implies all draws land on good units. |
+| The value of $\beta$ | hypothesis `hbad` of `stratified_miss_le` | Bad-unit fractions of concrete cheats are measurements. They never enter Lean; every statement quantifies over $\beta$. |
+| Cell fraction to unit fraction | not claimed | `unit_bad_of_cell_bad` proves that a unit containing a bad cell is bad. For a disjoint partition into equal-size units (such as 8-row slices), even worst-case clustering gives unit bad fraction $\ge$ cell bad fraction ($\lceil b/8\rceil / (N/8) \ge b/N$); an independence assumption across cells is only needed for stronger estimates such as $1-(1-p)^8$. |
+
+#### `FoldGemmSoundness`: the folded GEMM
+
+**Reused.** In the proofs: `Sumcheck.agree_card_le` (a nonzero polynomial of degree $\le d$ has at most $d$ roots) through `eval_zero_card_le`; `BoundedLift.inner_prod_abs_le` and `StdAlgOps.intCast_inj_small` for the modular lift. Applicable without change and not restated: `SumcheckSound.sumcheck_sound` for the three sumchecks (`main`, `u`, `v`) of a GEMM group.
+
+**Proved here.** The two Schwartz–Zippel counts of the fold (`fold_power_zero_card_le` for the pair $(\alpha,\beta)$, `power_combo_zero_card_le` for $\gamma$), the equivalence of the power-vector gates with $pa_i = \alpha^i$, the algebraic identity that turns the `main` equation into the vanishing of the folded difference, the integer lift of a cell, and `wraparound_witness_exists` (surjectivity of $x \mapsto \langle w, x\rangle$ over $\mathbb F_p$ for any single nonzero weight row $w$; concrete circuit-level forgery when deleting the input range check across a full projection group is an empirical observation, not proved here).
+
+| Remaining premise | Obligation |
+|---|---|
+| Round analysis of the `fold_gemm` circuit | The typed verification predicate of the circuit implies the `main` / `u` / `v` sum identities with the challenges squeezed after the commitments they depend on. Needs an analysis of the circuit descriptor at the level of `Fpn2Rel2Analysis`; no record such as `FoldGemmSpec` is defined yet. |
+| Multilinear semantics | The executable weight and sparse-polynomial functions equal the multilinear extensions used on paper. The same gap as in §2.5; neither widened nor closed here. |
+| Binding of `W` and of the box constants to `model_id` | A commitment-binding premise (`A-CR`) plus a setup proof for the static box constants. Outside Lean. |
+| PCS proximity | `A-PCS`, as in `Rel2CryptoAssumptions`. |
+
+#### `L2SketchOrRelBox`: the tolerance box, and what an $\ell_2$ sketch cannot carry
+
+**Reused.** In the proofs: `FoldGemm.gemm_int_of_field` in `relbox_gemm_cell_sound`. Applicable and not instantiated here: `StdAlgOps.round_div_unique` and `divmod_unique` for the exact rounding relations between GEMMs (round-to-nearest-even as the unique solution of a division with remainder; an instance needs a Lean definition of the BF16 value set), and `RoundByRound.logup_multicol_card_le` for the limb range checks.
+
+**Proved here, box.** Integer soundness and unbounded-witness completeness of the limb encoding (`relbox_of_limbs`, `limbs_of_relbox`, constructing unbounded $s^\pm \in \mathbb Z_{\ge 0}$; a wrong sign bit only tightens the box), the composed integer-and-lift cell statement `relbox_gemm_cell_sound` (whose gate equations are given over $\mathbb Z$), the requantization bound $|\sum_k w_k x_k - \sum_k W_k X_k| \le \tfrac12\sum_k|W_k| + X_M \sum_k |w_k - W_k|$ behind the static box constant, and the $2^{-8}$ relative error of rounding to 8 significant bits.
+
+**Proved here, sketch.** One sketch row is $\pi \in \{0, 0, +1, -1\}^n$ uniform (`sym`), so each entry is $0$ with probability $1/2$ and $\pm1$ with probability $1/4$ each. `sketch_moments` gives the exact second and fourth moments as counts over the $4^n$ sign patterns; `fourth_moment_le` is the inequality $\mathbb E\langle\pi,w\rangle^4 \le \tfrac34\Vert w\Vert_2^4$ behind the general lower-tail bound. `l2_ball_admits_any_direction` and `l2_vs_box_gap` state that an $\ell_2$ budget is blind to direction and admits a single-cell spike of the full radius.
+
+**Proved here, two-coordinate counterexample.** An independent red-team review of the first sketch calibration observed that it used the lower tail of a 1-hot vector, a binomial, as if it bounded every error vector. The following theorems fix that observation. `lowTailCount τ w c` is the number of sketch matrices $\Theta \in \{0,0,+1,-1\}^{\tau\times n}$ with $\Vert\Theta w\Vert^2 < c\,\Vert w\Vert^2$, and `lowTailProb τ w c` is that number divided by $4^{\tau n}$.
+
+| Theorem | Exact statement |
+|---|---|
+| `twoHot_single_dist` | For `twoHot m` $= (1,1,0,\dots,0) \in \mathbb Z^{m+2}$ ($\Vert w\Vert^2 = 2$, `twoHot_norm_sq`): among the $4^{m+2}$ rows $\pi$, exactly $\tfrac38$ have $\langle\pi,w\rangle^2 = 0$, exactly $\tfrac12$ have $2\langle\pi,w\rangle^2 = \Vert w\Vert^2$, and exactly $\tfrac18$ have $\langle\pi,w\rangle^2 = 2\Vert w\Vert^2$. The ratio $\langle\pi,w\rangle^2/\Vert w\Vert^2 = (a_1+a_2)^2/2$ has the law $\{0\colon 3/8,\ 1/2\colon 1/2,\ 2\colon 1/8\}$. |
+| `oneHot_single_dist` | For `oneHot m` $= (1,0,\dots,0) \in \mathbb Z^{m+1}$: exactly half of the rows have $\langle\pi,w\rangle^2 = 0$ and half have $\langle\pi,w\rangle^2 = \Vert w\Vert^2$. The two single-row laws differ. |
+| `oneHot_lower_tail_le` | `2 ^ 40 * lowTailCount 256 (oneHot m) 73 ≤ 4 ^ (256 * (m + 1))`: for a 1-hot vector and $\tau = 256$, $\Pr[\Vert\Theta w\Vert^2 < 73\Vert w\Vert^2] \le 2^{-40}$. This is $\Pr[\mathrm{Bin}(256, 1/2) < 73] \le 2^{-40}$, the bound that defines $c_{lo} = 73$. |
+| `oneHot_lower_tail_gt_74` | `4 ^ (256 * (m + 1)) < 2 ^ 40 * lowTailCount 256 (oneHot m) 74`: the next constant fails for a 1-hot vector, so $73$ is the largest constant the 1-hot calibration admits at level $2^{-40}$. |
+| `twoHot_lower_tail_gt` | `4 ^ (256 * (m + 2)) < 2 ^ 34 * lowTailCount 256 (twoHot m) 73`: for two equal coordinates at the same $(\tau, c_{lo}) = (256, 73)$, $\Pr[\Vert\Theta w\Vert^2 < 73\Vert w\Vert^2] > 2^{-34}$ (evaluating the same count outside Lean gives $2^{-33.54}$). |
+| `oneHot_bound_not_universal` | `∀ n, 2 ≤ n → ¬ ∀ w : Fin n → ℤ, w ≠ 0 → lowTailProb 256 w 73 ≤ 1 / 2 ^ 40`: in every dimension $n \ge 2$ the 1-hot bound fails for some nonzero integer vector. |
+| `oneHot_lower_tail_le_1024`, `oneHot_lower_tail_gt_307_1024`, `twoHot_lower_tail_gt_1024`, `oneHot_bound_not_universal_1024` | The same at $(\tau, c_{lo}) = (1024, 306)$: $\le 2^{-128}$ for a 1-hot vector (and $> 2^{-128}$ at $307$), $> 2^{-106}$ for two equal coordinates (evaluating the same count outside Lean gives $2^{-105.88}$). |
+
+The counts are exact, not sampled. `gf_pow` is the generating identity $(\sum_a b^{X(a)})^\tau = \sum_{x \in A^\tau} b^{\sum_t X(x_t)}$. `kronecker_count` reads the number of row sequences with $\sum_t X(x_t) < s$ off that number: for a base $b > |A|^\tau + 1$ it is $\bigl((\sum_a b^{X(a)})^\tau \bmod b^s\bigr) \bmod (b-1)$, because the low $s$ base-$b$ digits are the counts per value of the sum and the digit sum is the residue modulo $b - 1$. `card_pushforward` shows that the coordinates of $\Theta$ which $w$ does not touch multiply the count by a fixed factor, so the statements hold in every dimension. The row generating values are $2 + 2b$ for a 1-hot vector (`oneSq_gf`) and $6 + 8b + 2b^4$ for two equal coordinates (`twoSq_gf`). What remains is six inequalities between closed natural-number expressions with bases $2^{514}$, $2^{1026}$, $2^{2050}$ and $2^{4098}$ (`oneHot_numeric_256`, `oneHot_numeric_256_next`, `twoHot_numeric_256`, `oneHot_numeric_1024`, `oneHot_numeric_1024_next`, `twoHot_numeric_1024`); the kernel evaluates them (`decide +kernel`, as for the Lucas primality test of §2.2), with no `native_decide`.
+
+What the counterexample does not say: it does not give the worst-case vector, and it says nothing about the modular statement in the literature with constant 30 at level $2^{-128}$. It shows that a constant calibrated on 1-hot vectors is not a theorem for general vectors, at the two parameter pairs above.
+
+| Remaining premise | Obligation |
+|---|---|
+| Finite limb width, integrality & gate-equation lift | `limbs_of_relbox` constructs unbounded $s^\pm \in \mathbb Z_{\ge 0}$ (finite limb-width representability for concrete instance bounds is checked outside Lean), and `relbox_gemm_cell_sound` takes the box decoding equations over $\mathbb Z$ (lifting the circuit's $\mathbb F_p$ gate equations and parity/no-wrap bounds to $\mathbb Z$ is outside Lean). |
+| Calibration of the box (`A-CAL`) | Honest kernels produce cells inside the box. A measurement; enters completeness only and no soundness theorem. |
+| Exact glue (`A-GLUE`) | The operators between GEMMs obey their exact rounding specification on honest kernels. A measurement; completeness only. |
+| Accumulated rounding error | No hardware-independent upper bound is claimed. |
+| Modular Johnson–Lindenstrauss lemma | Cited in the design note for the rejected sketch; nothing here depends on it. |
+
+#### `VariantASampling`: the sampling layer
+
+**Reused.** In the proofs: the definitions of `BucketSampling` (`sure`, `poss`, `inPerTokenNucleus`, `bucketMass`, `bucketPrefix`, `bucketStrictPrefix`) and `BucketSampling.invCDF_exists`; `Gadgets.IsPairwiseApproxTopK` for the tolerance-band fallback; `FoldGemm.gemm_int_of_field` for the lift of a logit. Applicable without change and not restated: `Gadgets.approxTopK_pairwise` (an honest float Top-$K$ satisfies the band check) and `StdAlgOps.topK_unique` (the canonical Top-$K$ of integer router scores is unique).
+
+**Proved here.** Exact argmax and top-$k$ membership from the committed difference column (for $k \ge 1$, bounding the number of tokens strictly above $u$ to $< k$; boundary ties are allowed unless an external tie-breaker is added); the sign read-out of an offset range check; the collapse of both nucleus envelopes to the per-token nucleus at equal weights; existence and uniqueness of the pair $(b, t)$ accepted by `ExactChecks`; the characterization of the band check; and the no-wrap lift of canonical logits. Specifically, `exact_bucket_sample_exists` and `exact_bucket_sample_unique` together prove that **for fixed inputs $(X, \mathrm{score}, u_{48})$**, whenever at least one bucket has positive mass and bucket scores are pairwise distinct on positive-mass buckets, the accepted pair $(b, t)$ exists and is unique.
+
+| Remaining premise | Obligation |
+|---|---|
+| Deterministic derivation & in-circuit binding of `(X, score, u48)` | `ExactChecks` takes $(X, \mathrm{score}, u_{48})$ as free inputs. Proving that the accepted token is determined by `(logits, key, ctx, position)` requires deterministic derivation of $(X, \mathrm{score}, u_{48})$ from those inputs, non-emptiness (existence of a positive-mass bucket), and in-circuit binding of all three inputs; PRF pseudorandomness alone does not supply this binding. |
+| Canonical head in the engine (`A-CANON`) | The served engine emits the choice of the canonical integer head. Completeness only: an engine that does not do so has its honest proofs rejected. |
+| Sampling PRF (`A-PRF`) | The PRF is pseudorandom and its key is bound before generation. The ghost-writing detection bound depends on it and is not proved in Lean. |
+| Distinct bucket scores | Hypothesis `hinj` of `exact_bucket_sample_unique`. On a tie the checks accept either tied bucket; the specification breaks ties by the smallest index. |
+| Reachability under tolerance | The bound for the tolerance-band sampler is a paper result; the exact-weight path does not need it. |
+| Discrete versus continuous Gumbel noise | A fidelity measurement, not a soundness statement. |
+| Round analysis and multilinear semantics of the variant A circuit | As in the first two rows of the `FoldGemmSoundness` table. |
+
+#### What §2.6 leaves open
+
+Relative to v2.0, the v2.1 design adds three kinds of obligation that these modules do not discharge: a round-by-round analysis of the new circuits (the premise `hpath` of `daily_tier_soundness` and the round analysis of `fold_gemm` and of the variant A circuit), the multilinear semantics of the executable weight functions, and every calibration premise. A v2.1 soundness claim stays a conditional reduction until those are supplied.
+
 ## 3. What Lies Outside Lean
 
-Every theorem above uses only Lean's three standard axioms; its hypotheses are explicit in its statement (in particular, `fpn_protocol_lifetime_soundness` takes `ProtocolRBRSpec`, per-round escape bounds `hEsc`, and spot-check miss `hm` as hypotheses; §2.2 discharges them for one concrete model over `E`, including the spot-check miss for every `k` and `σ`, not for the deployed verifier; §2.4 builds `ProtocolRBRSpec` for the bad-accept event of the executable verifiers from the record `CryptoAssumptions`, whose twelve fields are listed there). Connecting these theorems to the deployed protocol rests on the following obligations, catalogued in full in [`specs/07-assumptions-and-lean.md`](../specs/07-assumptions-and-lean.md):
+Every theorem above uses only Lean's three standard axioms; its hypotheses are explicit in its statement (in particular, `fpn_protocol_lifetime_soundness` takes `ProtocolRBRSpec`, per-round escape bounds `hEsc`, and spot-check miss `hm` as hypotheses; §2.2 discharges them for one concrete model over `E`, including the spot-check miss for every `k` and `σ`, not for the deployed verifier; §2.4 builds `ProtocolRBRSpec` for the bad-accept event of the executable verifiers from the record `CryptoAssumptions`, whose twelve fields are listed there; §2.5 does the same for relation 2 from the record `Rel2CryptoAssumptions`, with the explicit premises listed there). Connecting these theorems to the deployed protocol rests on the following obligations, catalogued in full in [`specs/07-assumptions-and-lean.md`](../specs/07-assumptions-and-lean.md):
 
-1. **Cryptographic premises (`A-ROM`, `A-AROM`, `A-PCS`, `A-PCS-fold`, `A-CA`, `A-PRG`).** `H_out` (BLAKE3 / SHA-3) is modelled as a programmable random oracle; the width-12 Poseidon2 permutation as an ideal invertible permutation, with straight-line extraction for in-circuit sponges; Stage 1 rate-$1/4$ Basefold (`Q=168`) as round-by-round sound in the unique-decoding regime (its query arithmetic is checked in `basefold_qry_esc_le`), while v1.0 rate-$1/8$ multi-size layer-injected openings at `Q=72/100` rely on provisional Johnson/list-decoding proximity (`A-PCS-fold`; unique-decoding alone at rate $1/8$ requires `Q >= 128`), with per-request KV matrices using Reed–Solomon correlated agreement `A-CA`; and AES-256-CTR under ephemeral keys as a pseudorandom generator for mask regeneration.
+1. **Cryptographic premises (`A-ROM`, `A-AROM`, `A-PCS`, `A-PCS-fold`, `A-CA`, `A-PRG`).** `H_out` (BLAKE3 / SHA-3) is modelled as a programmable random oracle; the width-12 Poseidon2 permutation as an ideal invertible permutation, with straight-line extraction for in-circuit sponges; Stage 1 rate-$1/4$ Basefold (`Q=168`) as round-by-round sound in the unique-decoding regime (its query arithmetic is checked in `basefold_qry_esc_le`), while v1.0 rate-$1/8$ multi-size layer-injected openings at `Q=72/100` rely on provisional Johnson/list-decoding proximity (`A-PCS-fold`; unique-decoding alone at rate $1/8$ requires `Q >= 128`: `rel2_query_miss_le` checks the arithmetic `(9/16)^Q ≤ 2^-106`, and descriptor version 2 enforces the floor, `rel2WithPublic_v2_requires_q128`), with per-request KV matrices using Reed–Solomon correlated agreement `A-CA`; and AES-256-CTR under ephemeral keys as a pseudorandom generator for mask regeneration.
 2. **Constraint-compiler instantiation (`CompiledCS`).** `ProtocolBridge` proves the reduction from the abstract specification `ProtocolRBRSpec` (`P-ext`, `P-compile`, `P-loc`, `P-final`) to `RoundByRound.rbr_default_lifetime`. `Fpn2EndToEnd` (§2.4) instantiates `CompiledCS` at a Plonkish system given as Lean data and builds `ProtocolRBRSpec` for the executable verifiers from the hypotheses of `CryptoAssumptions`; it does not prove those hypotheses. That the concrete Python circuit builder implements `ProtocolRBRSpec` is argued on paper ([`specs/01`](../specs/01-relation.md) §4.5, [`specs/02`](../specs/02-soundness.md) §2.2) and exercised by 33 white-box forgery and tamper checks, not mechanically extracted from Lean.
 3. **Field equations versus natural-number statements.** Several gadgets are proved over `ℕ` or `ℤ` while the circuit enforces them in the field. The one-hot selector in `ConstrainedMask` is the clearest case: the circuit checks `∑_q oh(q) = 1` and `∑_q q · oh(q) = q⋆` in `E`, and the Lean statement takes them over `ℕ`. The two agree because both sides are below `Q² ≪ p`; this is the small-value embedding of `StdAlgOps.intCast_inj_small`, applied in the prime subfield of `E`.
 4. **Kernel rounding contract (`H-contract`) and floating-point propagation.** Deployed kernels are assumed to obey the per-operator rounding contract committed in `model_id`; this affects completeness only. The real-valued error-propagation formulas ([`specs/06`](../specs/06-tolerance-and-cheats.md) §2.2) are proved on paper and measured with zero honest violations across 392,928 blocks on `Qwen3-0.6B` and `Llama-3.2-1B-Instruct` ([`benchmarks/certified/`](../benchmarks/certified/README.md)). A floating-point scan template for linear attention is future work.
-5. **Multi-proof zero knowledge.** `Mask` and `MaskJoint` prove exact transcript uniformity for one proof, including causal multi-round masking. The hybrid argument over many proofs, the random-oracle programming collision bound $q_H N_{\rm prog}/2^{256}$ and the keyed-sponge PRF bound are proved on paper in [`specs/03-zero-knowledge.md`](../specs/03-zero-knowledge.md).
+5. **Multi-proof zero knowledge.** `Mask` and `MaskJoint` prove exact transcript uniformity for one proof, including causal multi-round masking, and, for challenge-dependent masks, equality with the uniform simulator at non-degenerate transcripts (`honest_sim_dist_le`; §2.5 instantiates it at a model of the relation-2 masks). The hybrid argument over many proofs, the random-oracle programming collision bound $q_H N_{\rm prog}/2^{256}$ and the keyed-sponge PRF bound are proved on paper in [`specs/03-zero-knowledge.md`](../specs/03-zero-knowledge.md).
+6. **v2.1 circuits.** The modules of §2.6 prove the algebra of the stratified daily tier, the folded GEMM, the per-cell box and the sampling layer. The premise tables of §2.6 list what stays outside: commitment binding and seed freshness, the round-by-round analysis of the new circuits, the multilinear semantics of their weight functions, the binding of weights and box constants to `model_id`, the sampling PRF, and all calibration facts (which enter completeness only).
 
 ## 4. How to Build and Verify
 
-Requires Lean `4.29.1` (`elan` reads [`lean-toolchain`](lean-toolchain)) and, for the relation-3, relation-4 and relation-5 vector runs at the end of `check.sh`, `python3`:
+Requires Lean `4.29.1` (`elan` reads [`lean-toolchain`](lean-toolchain)) and, for the vector runs at the end of `check.sh`, `python3` (the relation-2 run, which comes first, also needs NumPy and the repository's CPU prover and detached Python verifier):
 
 ```bash
 cd lean
@@ -342,7 +689,7 @@ lake exe cache get
 bash check.sh
 ```
 
-Expected last lines: `OK: Lean verifyBytesRel3 agrees with all 48 golden vectors`, `OK: Lean verifyBytesRel4 agrees with all 50 golden vectors (50/50; the file holds 50)`, `OK: Lean verifyBytesRel5 agrees with all 33 golden vectors (33/33; the file holds 33), all 9 profile pins hold`, `OK: multi-tile relation 5 (beta = 2, 4 tiles): 26/26 cases, non-empty r_b squeeze equal to the prover's`, then `OK: all 28 modules verified, no sorry, only standard axioms` (exit code `0`). A vector mismatch makes `check.sh` fail, and so does any `native_decide` in the modules or test harnesses. Set `FPN_SKIP_VECTORS=1` to skip the vector runs.
+Expected last lines: `OK: Lean and detached Python agree on 12 Relation-2 cases`, `OK: Lean verifyBytesRel3 agrees with all 48 golden vectors`, `OK: Lean verifyBytesRel4 agrees with all 50 golden vectors (50/50; the file holds 50)`, `OK: Lean verifyBytesRel5 agrees with all 33 golden vectors (33/33; the file holds 33), all 9 profile pins hold`, `OK: multi-tile relation 5 (beta = 2, 4 tiles): 26/26 cases, non-empty r_b squeeze equal to the prover's`, then `OK: all 37 modules verified, no sorry, only standard axioms` (exit code `0`). A vector mismatch makes `check.sh` fail, and so does any `native_decide` in the modules or test harnesses. Set `FPN_SKIP_VECTORS=1` to skip the vector runs.
 
 The bytes-verifier modules need only the `lean` binary (no Mathlib, no `lake`), so the vector runs also work alone:
 
@@ -351,3 +698,5 @@ python3 lean/tests/check_rel3_vectors.py
 python3 lean/tests/check_rel4_vectors.py
 python3 lean/tests/check_rel5_vectors.py
 ```
+
+Relation-2 executable parity can be checked with `python3 lean/tests/check_rel2_vectors.py` from a checkout with the CPU prover dependencies (including NumPy). It compares Lean with the detached Python verifier on v1 multi-size injection, v2 phase challenges, malformed cases, and the Boolean-fixed view example from [Spec 03 §4.8](../specs/03-zero-knowledge.md#48-folded-relation-2-and-the-joint-simulation-obligation).

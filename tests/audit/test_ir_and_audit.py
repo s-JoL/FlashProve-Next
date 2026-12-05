@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from fractions import Fraction
 
-from flashprove_next.field import ZERO, hf
+from prover.fpn_prover.backend.field import ZERO, hf
 from prover.fpn_prover.backend import folded_pcs as pcs
 from prover.fpn_prover.backend import frac_logup_gkr as gkr
 from prover.fpn_prover.ir.arith import (

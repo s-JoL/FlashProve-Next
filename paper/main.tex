@@ -1,0 +1,755 @@
+% SPDX-License-Identifier: Apache-2.0
+% Build:  python3 paper/figures/gen_all_figures.py && tectonic paper/main.tex
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{textcomp}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{url}
+\usepackage[colorlinks=true,linkcolor={blue!45!black},citecolor={blue!45!black},urlcolor={blue!45!black}]{hyperref}
+\hypersetup{pdftitle={FlashProve-Next: Verifiable Inference for Production LLM APIs}, pdfauthor={Liang Song}}
+
+\input{figures/measurements.tex}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\urlstyle{tt}
+\makeatletter\g@addto@macro{\UrlBreaks}{\do\_}\makeatother
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\setlength{\emergencystretch}{2em}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\title{FlashProve-Next: Verifiable Inference for Production LLM APIs}
+\author{Liang Song\thanks{Independent personal research project by Liang Song; not affiliated
+with or endorsed by Anthropic. FlashProve is \textcopyright{} Anthropic PBC.}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent A client of a closed-weight language-model API cannot see what ran behind the reply.
+FlashProve-Next lets the provider prove, after the reply has been sent, that sampled parts of the
+request's execution agree with a committed checkpoint, while the engine keeps serving in native
+floating point and block-quantized formats (\code{bf16}, \code{fp8}, \code{mxfp4}). The provider
+commits to its execution trace first; the client then draws a challenge that selects the
+positions, layers and weight blocks to be checked; a separate process proves one fixed circuit
+over those units, linked to the whole token transcript. In our unified three-model benchmark,
+three checkpoints across two model families (Qwen3-4B, \code{bf16} dense; Qwen3-30B-A3B-FP8,
+\code{fp8} block-scaled MoE with 128 experts; gpt-oss-20b, \code{mxfp4} MoE with 32 experts) share
+one static \code{circuit\_root} and a fixed \ProofBytes-byte proof container, at a development
+budget of $8+8+8$ draws and a 128--256-token context; with our Python prover the prove stage
+takes \ProveQwenDense, \ProveGptOss{} and \ProveQwenMoe\,s per request on one GPU. On Qwen3-4B
+behind live vLLM with full CUDA graphs, the \code{post\_commit} response carries \ReceiptBytes\,B
+of added receipt, live HTTP serving keeps \KeptHttp\% of baseline throughput, and the prove stage
+takes \ProveLiveLo--\ProveLiveHi\,s per request (\CostRatio{} times the batch-amortized serving
+time, witness preparation excluded). A CPU without weights verifies each of the \NHonest{} honest
+proofs in \VerifyRust\,ms (Rust) or \VerifyWasm\,ms (WebAssembly), and a real Qwen3-4B proof ships
+with the code for offline checking. On the released circuit, a 14-case dense cheating matrix on
+Qwen3-4B rejects 13 cases, and all targeted MoE, top-$k$, attention-sink, \code{fp8}-scale and
+cross-family cheats are rejected. Spot checking and coarse integer bands still admit escapes when
+few units fail: an \code{int4} \code{down\_proj} forgery on Qwen3-4B was accepted, as was an
+\code{int4} \code{up\_proj} forgery in a companion analysis, and a single tail MoE expert was hit
+in only 2 of 8 challenges.
+Reply-token sampling is not checked. Lean~4 checks \LeanAudits{} declarations in \LeanModules{}
+modules, 903 of them behind the deployed system, giving byte-to-typed refinement for a formal
+model of the verifier and conditional soundness and masking reductions. FlashProve, which proves
+every layer of a 400B-parameter integer model, is ahead on scale, coverage, sampling and the
+strength of its formal result; FlashProve-Next explores the complementary setting of unmodified
+native serving with a hidden architecture.
+\end{abstract}
+
+\section{Introduction}
+
+A provider that wants to save compute can serve a smaller model, quantize the advertised one,
+skip layers, drop experts or truncate context. The reply alone does not show this
+\cite{CSZS25,GLG25}. A proof of inference can. Existing systems prove an arithmetized,
+fixed-point or integer version of the model \cite{LXZ21,SLZ24,QSL25,RAC26}, and the serving
+engine has to agree with that version.
+
+FlashProve \cite{RAC26,Ant26} shows how far this route now reaches: it proves every layer of a
+400B-parameter integer mixture-of-experts model on one H100 at about 110 prefill tokens per
+second, roughly 71--94 times the per-GPU prefill cost of stock vLLM; it verifies the selection
+of reply tokens; and its soundness, completeness and zero knowledge are machine-checked in Lean.
+Its proofs concern the integer model. Served tokens must match that model's greedy choice
+exactly, or meet a \emph{clipped-gap} policy designed for floating-point serving, which its
+documentation states has not yet run live as one service on a trained model.
+
+We ask a complementary question: what can be proved while the engine stays as it is, with native
+\code{bf16}, \code{fp8} and \code{mxfp4} kernels, FlashAttention, CUDA graphs, prefix caching,
+continuous batching and the engine's own sampler? Native execution is not bit-reproducible, so
+our circuit accepts values inside integer bands around committed operands. Rather than proving
+every layer, it checks the units that the client's challenge selects after the engine has
+committed. This keeps proving cost independent of depth but makes the guarantee statistical
+(Section~\ref{sec:spot}), and our current Python prover remains slower per request than
+FlashProve's full-layer C++/CUDA prover.
+
+This report describes v2.0 of the system as built and measured:
+\begin{itemize}
+\item a salted commitment to every tensor of a checkpoint, and one unified welded circuit shared
+by dense and MoE models (Section~\ref{sec:circuit});
+\item a two-phase protocol in a live vLLM server, with the challenge drawn after the commitment,
+plus an optional one-shot non-interactive slice mode (Section~\ref{sec:protocol});
+\item a fixed-size 8\,MiB proof container with Rust, WebAssembly (including an offline browser
+verifier) and Python verifiers, and a bundled real Qwen3-4B proof that a laptop can check;
+\item measurements and cheating matrices on three checkpoints across two model families
+(Section~\ref{sec:eval});
+\item an explicit account of what is machine-checked, argued on paper, tested, or open
+(Table~\ref{tab:claims}).
+\end{itemize}
+
+\begin{table}[t]
+\centering\small
+\caption{What is established, and how. ``Lean'' means machine-checked in
+\code{lean/FlashProveNext/} (\LeanModules{} modules, \LeanAudits{} axiom-audited
+declarations: 903 in 33 modules behind the deployed system and 95 in four standalone v2.1
+modules); ``measured'' means a checked-in receipt.}
+\label{tab:claims}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth} L >{\raggedright\arraybackslash}p{0.19\linewidth}@{}}
+\toprule
+Object & Statement & Basis \\
+\midrule
+Sumcheck, LogUp, spot-check miss & Counting bounds $nd/|F|$, $(n_v+n_t)/|F|$, $(1-\sigma)^m$ & Lean \\
+Byte verifiers, relations 1, 3--5 & Acceptance implies the typed checks; for relations 4 and 5, field equations & Lean \\
+Lifetime bound, relations 4, 5 & At most $2^{-40}$ under a twelve-field assumption record & Lean, conditional \\
+Relation-2 verifier & A formal model of the deployed verifier; accepted bytes determine the public inputs, phase challenges and group roots (Theorem~\ref{thm:refine}); cross-checked against the Python verifier on 12 vector cases & Lean; tested \\
+Decoded circuit soundness & Conditional lifetime bound for encoded constraints and signed lookup balances (Theorem~\ref{thm:lifetime}) & Lean, conditional \\
+v2.1 protocol modules & Standalone bounds for stratified daily draws, folded GEMM, $\ell_2$ sketch counterexamples and bucketed sampling & Lean (standalone) \\
+Constraint compiler & No unconstrained witness column found; deleting key constraints admits forgeries & tested \\
+Zero knowledge & Masks and salts; one circuit across dense and MoE models; no stop-token ID in public inputs & design; partly measured \\
+Masking identities & One-transcript independence, including causal rounds (Theorem~\ref{thm:mask}) and an abstract relation-2 simulator & Lean \\
+Cheating matrices & On the released circuit, 13/14 dense cheats (one \code{int4} \code{down\_proj} escape) and all targeted MoE/FP8/sink/cross-family cheats rejected; \NRejected/\NAttacks{} dense cheats on the pre-unification circuit & measured \\
+Token sampling & \emph{Not checked in the welded circuit} & open (v2.1) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Setting and threat model}
+\label{sec:setting}
+
+\paragraph{Parties.} A provider holds a checkpoint, a hidden system prompt and serving secrets. A
+client sends token sequences and receives replies. A release channel, outside the provider's
+serving path, publishes the commitment \code{model\_id} of each release. The verifier holds no
+weights and needs no GPU.
+
+\paragraph{Two adversaries.} A \emph{relay without weights} wants its replies accepted under
+\code{model\_id}. It must produce openings of a commitment it cannot open, and it cannot reuse a
+proof, because the statement binds the request, the reply and fresh randomness. A \emph{provider
+with weights} wants to save compute while still answering challenges. It controls the trace it
+commits, and it may build the most consistent false witness it can.
+
+\paragraph{Out of scope.} We do not check that a reply token was selected by any sampling rule,
+that hidden reasoning has a minimum length, or that external tool results are true. A provider
+that holds the weights could therefore write a reply with a cheaper model and run the committed
+model forward over it (Section~\ref{sec:limits}). We do not address denial of service. A
+withheld proof is visible to the client, which must count it as a failed audit.
+
+\section{System and protocol}
+\label{sec:protocol}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.96\linewidth]{figures/fig1_system_protocol.pdf}
+\caption{System and protocol. The commitment precedes the challenge. Proving is off the serving
+path.}
+\label{fig:protocol}
+\end{figure}
+
+\paragraph{Commit.} For each release the provider builds a salted Merkle tree over
+Poseidon2 on the Goldilocks field \cite{GKS23}. Its leaves hold all projection weights of all
+layers, normalization parameters, rotary tables, router weights and every MoE expert, every row
+of the embedding and of the output head, and a private configuration leaf: model geometry,
+stop-token and reasoning-delimiter IDs, the hidden system prompt and a digest of the original
+checkpoint bytes. The root is \code{model\_id}. Weights are not committed as raw floating point.
+Each block (for projections, $8\times 4096$ entries) is rounded to integers of magnitude at most
+$2^{13}$ with one canonical power-of-two scale. Operator-side reconciliation recomputes every
+committed integer from the checkpoint files and checks the byte digest with zero gaps or
+overlaps: \ScalarsSmall{} scalars for Qwen3-0.6B, \ScalarsBig{} for Qwen3-4B,
+11{,}956{,}805{,}184 for gpt-oss-20b (768 routed experts) and 30{,}533{,}947{,}392 for
+Qwen3-30B-A3B-FP8 (6{,}144 routed experts).
+
+\paragraph{Serve.} Stock vLLM runs with full CUDA graphs. Capture kernels, registered as side-effect
+operators so that compiled graphs replay them, copy hidden states, attention inputs and the
+log-sum-exp (LSE) of each FlashAttention call into a host page store, without added
+synchronization. After generation the server commits the execution into \code{trace\_root}:
+layer states at every position, MLP intermediates, paged keys and values, LSE values and
+generation records. It returns a receipt of at most 1\,KiB whose hash is $C_{\mathrm{pre}}$.
+
+\paragraph{Challenge.} The client draws 32 random bytes $c_{\mathrm{ext}}$ after receiving
+$C_{\mathrm{pre}}$. All spot checks derive from
+$s = H(C_{\mathrm{pre}} \,\|\, c_{\mathrm{ext}})$. The server refuses a challenge sent with the
+request and accepts one challenge per receipt.
+
+\paragraph{Prove and verify.} A prover daemon opens the drawn leaves and proves one circuit,
+described by a canonical descriptor that depends only on a public capacity profile. The client
+compiles the descriptor itself and pins its root. It builds the statement digest from its own
+tokens, receipt and challenge. The proof is a zero-padded \code{FPN2} container of fixed size.
+A multi-turn conversation chains salted state hashes
+$\mathrm{St}_{\mathrm{prev}} \to \mathrm{St}_{\mathrm{new}}$ and returns the history to the
+server as a constant-size encrypted blob, so that earlier hidden reasoning never appears in a
+later public input.
+
+\paragraph{The relation.} Definition~\ref{def:relation} states what one accepted proof asserts.
+
+\begin{definition}[Served-inference relation $\mathcal R_\pi$]\label{def:relation}
+Fix a public capacity profile $\pi$, its canonical circuit descriptor $D_\pi$ and the descriptor
+root $\mathsf{cr}(\pi)$. A \emph{statement} is the tuple
+\[
+x = \bigl(\mathsf{model\_id},\ \mathsf{trace\_root},\ C_{\mathrm{pre}},\ c_{\mathrm{ext}},\
+u_{\mathrm{req}},\ u_{\mathrm{vis}},\ \mathrm{St}_{\mathrm{prev}},\ \mathrm{St}_{\mathrm{new}},\
+\phi\bigr),
+\]
+where $u_{\mathrm{req}}$ and $u_{\mathrm{vis}}$ are the public request and visible
+reply tokens and $\phi$ collects the public API fields (finish reason, \code{max\_tokens},
+schema root). A \emph{witness} $w$ consists of openings of $\mathsf{model\_id}$ (integer weight
+blocks, their scales and the private configuration leaf) and of $\mathsf{trace\_root}$ (layer
+states, keys and values, LSE values and generation records). Let
+$s = H(C_{\mathrm{pre}} \,\|\, c_{\mathrm{ext}})$. Then $(x, w) \in \mathcal R_\pi$ if and only if
+\begin{enumerate}
+\item every opening authenticates against its root, and $C_{\mathrm{pre}}$ commits to
+$\mathsf{trace\_root}$;
+\item the token chain binds $u_{\mathrm{req}}$, $u_{\mathrm{vis}}$, the hidden tokens and the
+stop token to their positions, enforces the stop rule of the finish reason in $\phi$, and links
+$\mathrm{St}_{\mathrm{prev}}$ to $\mathrm{St}_{\mathrm{new}}$;
+\item at every position, the first-layer input equals the committed embedding row of its token;
+\item at every attention, FFN/MoE and output unit drawn from $s$
+(Section~\ref{sec:circuit}), the values recomputed from the opened operands lie within the
+integer bands of $D_\pi$ around the committed trace values.
+\end{enumerate}
+\end{definition}
+
+Condition 4 is local to the drawn units. Section~\ref{sec:soundness} turns acceptance into
+conditions 1--4 (up to the proof system's error) and condition 4 into evidence about the units
+that were not drawn.
+
+\section{The welded circuit}
+\label{sec:circuit}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.93\linewidth]{figures/fig2_welded_circuit.pdf}
+\caption{The welded circuit, the coverage of each check, and where the tested cheats break it.}
+\label{fig:circuit}
+\end{figure}
+
+``Welded'' means that no stage takes a free input: each operand is either public, opened from
+\code{model\_id}, opened from \code{trace\_root}, or computed from such values inside the circuit.
+
+\paragraph{Tokens and embedding.} One region holds the whole token chain: hidden system tokens,
+history, request, hidden reasoning, visible reply and the private stop token. Polynomial digests
+bind the public request and reply to their positions. The history is authenticated against
+$\mathrm{St}_{\mathrm{prev}}$. Stop rules for the three finish reasons are enforced, and no stop
+token may occur inside hidden reasoning. At every executed position the first-layer input must
+be the committed embedding row of that token.
+
+\paragraph{Attention draws.} A draw fixes a position $t$, layer, query head and weight blocks.
+The circuit recomputes the input normalization, the $q$, $k$ and $v$ projections, per-head
+normalization and rotary embedding; evaluates dot products against \emph{all} committed keys at
+positions $0,\dots,t$; matches the LSE recorded from the engine's attention call and the
+attention output; and checks the residual step through \code{o\_proj}. It also ties the key and
+value of one drawn producer position to that position's input.
+
+\paragraph{Unified FFN / MoE draws.} Dense MLP and sparse MoE share one sublayer circuit: a dense
+layer is the \code{is\_moe = 0} instance in the shared slot. For MoE layers, a draw checks router
+logits and top-$k$ selection (reconciling true ties inside the certified error box while rejecting
+off-box swaps), then checks active-expert \code{gate\_proj}, \code{up\_proj}, activation and
+\code{down\_proj} blocks and the residual step into the next layer.
+
+\paragraph{Output draws.} For a drawn generated token, the logit recorded in the trace must match
+the committed output-head row of that token applied to the normalized final state. This is a
+consistency check of one logit. It is not a check of the token's rank.
+
+\paragraph{Constrained decoding.} For a strict JSON Schema, a byte-level automaton derived from the
+public schema is checked on every visible token, up to the profile's capacity of 32.
+
+\paragraph{Draw budget and pools.} Draws are taken from five \emph{pools}: attention units at
+prompt positions, attention units at generated positions, FFN/MoE units at prompt positions,
+FFN/MoE units at generated positions, and output units. The prompt/generated split is a
+stratification: a long prompt cannot dilute the checks on generation. The development budget used
+in every benchmark receipt embed-checks every position and makes \DrawsAttn{} attention draws,
+\DrawsMlp{} FFN/MoE draws and \DrawsGen{} output draws ($8+8+8$); the attention and FFN/MoE draws
+split evenly, so each of the four strata receives $4$ draws. The \code{HASH\_GRADE\_40} budget
+makes $84+84+42$ draws, so every pool receives $42$.
+
+\paragraph{Proof system.} The circuit is \code{FPN2} relation 2, descriptor version 2: committed
+columns in several challenge phases; masked fractional-sum GKR for lookups, following the
+logarithmic-derivative lookup of \cite{Hab22} proved with GKR \cite{GKR15,PH23}; sumchecks
+\cite{Tha13} with Libra-style masks \cite{XZZ19,CFS17}; and one multi-size folded opening in the
+style of BaseFold \cite{ZCF24} at rate $1/8$ with \Queries{} queries, over the cubic extension of
+the Goldilocks field.
+
+\section{Rounding tolerance}
+\label{sec:tolerance}
+
+Native kernels reorder floating-point sums, so honest values differ from any reference by small
+amounts. The welded circuit accepts values within fixed integer bands on quantized operands.
+Separately, \code{benchmarks/certified/} calibrates per-operator \emph{certified radii}
+(Specification 06) on real checkpoints (Figure~\ref{fig:error}). Across five checkpoints,
+\CalBad{} of \CalBlocks{} honest linear and expert blocks exceed their radius. On Qwen3-0.6B,
+every plotted cheat has a median block ratio of at least \GapFloor{} times the radius on the
+operators it breaks. The calibration also shows a weak case: swapping one routed expert is caught
+on only a minority of tokens, because many routing margins sit within rounding.
+
+These two sets of bounds are different. The calibration motivates the design; the end-to-end
+rejections in Section~\ref{sec:eval} test the circuit's own bands. We have not yet recorded
+distributions of honest slack against the circuit's bands, and a substitute that stays inside
+every band passes.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_error_separation.pdf}
+\caption{Certified-radius calibration (a, b) and the end-to-end outcome of the welded
+circuit (c).}
+\label{fig:error}
+\end{figure}
+
+\section{Soundness}
+\label{sec:soundness}
+
+An accepted proof supports a two-step conclusion. First, up to the soundness error of the proof
+system, the committed trace satisfies the circuit at the drawn units. Second, because the draws
+were unpredictable when the trace was committed, a trace that is wrong on many units would
+probably have been caught. The two errors differ by many orders of magnitude.
+
+\subsection{Algebraic components}
+Lean proves sumcheck soundness for adaptive provers ($nd/|F|$), LogUp soundness
+($(n_v+n_t)/|F|$ outside poles), primality of the Goldilocks modulus $p$ and that
+$\mathbb F_p[X]/(X^3-2)$ is a field of size $p^3$. At rate $1/8$, \Queries{} queries give
+$(9/16)^{128}\le 2^{-106}$ in the unique-decoding regime \cite{BCIKS20,ZCF24}. Non-interactivity
+uses Fiat--Shamir in the random-oracle model with round-by-round soundness
+\cite{BCS16,CMS19,BGK23}. For the multi-size folded opening of relation 2 this argument is on
+paper (Specification 02).
+
+\subsection{Spot checks}
+\label{sec:spot}
+
+\begin{definition}[Spoiled fraction]\label{def:sigma}
+Fix a committed trace and a pool $P$ of units. A unit $u \in P$ is \emph{spoiled} if the
+circuit's check at $u$ (condition 4 of Definition~\ref{def:relation}) rejects on the committed
+values. The \emph{spoiled fraction} of $P$ is
+$\sigma(P) = |\{u \in P : u \text{ spoiled}\}| / |P|$.
+\end{definition}
+
+\begin{proposition}[Spot-check miss bound]\label{prop:miss}
+Let $P$ be a pool with spoiled fraction $\sigma$, and let $m$ draws be independent and uniform
+on $P$. The probability that no draw lands on a spoiled unit is $(1-\sigma)^m$. In particular,
+if $\sigma \ge 1/2$ then it is at most $2^{-m}$.
+\end{proposition}
+
+\noindent In Lean: \path{SpotCheck.frac_bad_bound} and \path{SpotCheck.half_bad_bound}.
+
+The commitment precedes the challenge, so each challenged receipt gives the provider one attempt.
+Table~\ref{tab:miss} evaluates Proposition~\ref{prop:miss} at the development budget. The
+relevant $m$ depends on where the defect sits. A defect confined to one stratum of one sublayer
+type (for example, a cheaper FFN only during decode) faces $m=4$; at $\sigma = 1/2$ it escapes
+with probability $1/16$. A defect present in both strata of one sublayer type faces $m=8$, as
+does a defect in the output pool. These are lower bounds on the miss probability under the
+assumption that every draw landing on a spoiled unit rejects, and they are far from cryptographic
+error levels.
+
+\begin{table}[t]
+\centering\small
+\caption{Calculated miss probability $(1-\sigma)^m$ at the development budget ($8+8+8$), when a
+fraction $\sigma$ of the units in each affected stratum is spoiled.}
+\label{tab:miss}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+$\sigma$ & One stratum ($m=4$) & One sublayer type ($m=8$) & Attention and FFN ($m=16$) \\
+\midrule
+1/36 & 0.89 & 0.80 & 0.64 \\
+10\% & 0.66 & 0.43 & 0.19 \\
+25\% & 0.32 & 0.10 & 0.010 \\
+50\% & 0.0625 & $3.9\times10^{-3}$ & $1.5\times10^{-5}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Grinding and the choice $k = 105$.} In \code{post\_commit} mode the client's
+$c_{\mathrm{ext}}$ arrives after $C_{\mathrm{pre}}$, so the provider cannot search for favorable
+draws. In non-interactive mode the seed is derived from $C_{\mathrm{pre}}$ alone, and a provider
+can re-salt its commitment and retry. Against $Q$ such attempts the miss bound becomes
+$Q(1-\sigma)^k$ (\code{SpotCheck.grind\_frac\_bound}). The target design allows $Q = 2^{64}$
+oracle answers and sets $k = 105$ draws per pool: at $\sigma = 1/2$ this gives
+$2^{64}\cdot 2^{-105} = 2^{-41}$, half of the $2^{-40}$ budget; the PCS query rounds and the
+failure masses take the other half (Theorem~\ref{thm:lifetime}). No v2.0 proof has been run at $k = 105$.
+
+\subsection{Byte verifiers}
+
+\begin{theorem}[Byte-to-typed refinement]\label{thm:refine}
+For all hash oracles, verification policies, container bytes, descriptor bytes, public-input
+bytes and claims $\mathit{acc}$, the executable Lean verifier accepts with claim $\mathit{acc}$
+if and only if the typed predicate \code{Rel2TypedVerify} holds. Acceptance checks the circuit and statement pins before decoding the descriptor, requires
+at least 128 queries per opening chain under the standard version-2 policy, and requires
+canonical zero padding.
+\end{theorem}
+
+\noindent In Lean (module \code{Fpn2Rel2}): the verifier is
+\code{Rel2.verifyBytesRel2WithPublic}, and the theorem is
+\code{Rel2.verifyBytesRel2WithPublic\_refines\_typed}.
+
+The \code{FPN2} parser accepts exactly one encoding of each container. The Lean verifier is a
+formal model of the deployed verifiers, not a mechanized statement about them: it agrees with the
+detached Python verifier on 12 relation-2 vector cases, and the Rust and Python verifiers agree
+on the shared golden vectors. Under the typed predicate, the decoded circuit is evaluated
+directly over the opened cells. Its zerochecks and partial sums use the encoded equality
+selectors, and its lookup blocks contribute signed weights keyed by the table identifier and
+tuple. Correct terminal linear openings therefore evaluate the encoded ASTs on the same cells.
+
+\subsection{Lifetime bounds}
+\label{sec:lifetime}
+
+We first bound the probability, over the random oracle, that the verifier accepts a false
+decoded statement; we then combine it with the spot-check bound for the production draws.
+
+\begin{theorem}[Conditional lifetime soundness]\label{thm:lifetime}
+Consider the relation-2 game with $k = 105$ spot draws per pool, $q$ queries per opening chain,
+and a prover that receives at most $Q_n \le 2^{64}$ oracle answers over its lifetime. Assume the
+record \code{Rel2CryptoAssumptions}, with random-oracle, masking and proximity failure masses
+$\Delta_{\mathrm{ro}} + \Delta_{\mathrm{mk}} + \Delta_{\mathrm{px}} \le 2^{-42}$. Then the
+probability that the verifier accepts a false statement is at most $2^{-40}$, and outside that
+event every accepted proof has $q \ge 128$ and a decoded witness that satisfies every encoded
+constraint and signed lookup balance.
+\end{theorem}
+
+\noindent In Lean: \path{Fpn2EndToEnd.fpn2_rel2_v2_welded_inference_soundness}.
+The bound is a sum of three terms. Each fresh oracle answer is a round in a round-by-round
+analysis whose escape probability is at most $2^{-105}$ for a spot-check round at
+$\sigma = 1/2$ and at most $(9/16)^{128} \le 2^{-106}$ for a PCS query round. Over $2^{64}$
+answers this contributes $2^{-41} + 2^{-42}$, and the failure masses contribute $2^{-42}$, for a
+total of $2^{-40}$. The algebraic rounds are covered by two counting statements. On the sumcheck
+side, Lean locates a false-to-true transition in the full list of wire sumcheck rounds when the
+starting sum is false and the terminal evaluation matches an honest partial-sum model; the error
+polynomial has degree at most the wire degree $d$ and vanishes at the challenge. On the lookup
+side, for fixed rows with $T$ distinct keys and maximum width $w$, independent uniform
+$(\gamma, \beta)$ produce a compression collision, pole or spurious zero with probability at most
+$(wT^2 + 2T)/p^3$, given injective tuple polynomials.
+
+The opening argument rests on three lemmas. A complete reverse traversal of the recorded Merkle
+frames yields a canonical word that recomputes the group root, and a radius-$7/16$ decoding of
+that word determines unique canonical witness cells. Exact codeword layers identify the checked
+terminal value with the constant of the injected recurrence. Across $N$ independent uniform
+challenge pairs, candidates prepared from earlier answers cancel with probability at most
+$2NL/p^3$ for at most $L$ cosets. For ideal eight-byte outputs the position reduction has uniform
+fibers, and an algebraic challenge assembled from three 128-bit limbs puts mass at most
+$(1/p + 2^{-128})^3$ on each canonical triple.
+
+\paragraph{Production draws.} The deployed \code{post\_commit} profile draws 42 slots in each of
+the five pools. For a fixed trace and independent uniform draws,
+\path{fpn2_rel2_v2_hash_grade_40_soundness} combines a proof-only bound of $2^{-41}$
+(Theorem~\ref{thm:lifetime} without the spot term) with the $2^{-42}$ half-bad miss bound of
+Proposition~\ref{prop:miss}: except with probability $2^{-40}$, every accepted proof has a
+satisfying decoded witness and every pool has $\sigma < 1/2$.
+
+\begin{remark}[Open premises]
+Theorem~\ref{thm:lifetime} and its production corollary are reductions. They assume the actual
+assignment of wire rounds, complete Merkle log coverage, the existence of a nearby codeword,
+proximity of the adaptively committed PCS layers, and the three failure masses. The production
+corollary further assumes that the decoded constraints force each sampled slot to be good (the
+compiler and precommitment refinement) and that the joint Poseidon2 and modular draw law is
+uniform. None of these is proved in Lean.
+\end{remark}
+
+\section{Zero knowledge}
+\label{sec:zk}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/fig3_zk_boundary.pdf}
+\caption{The intended disclosure boundary, with what is measured and what is open.}
+\label{fig:zk}
+\end{figure}
+
+The goal is to disclose what a standard API already returns, salted commitments, and a public
+capacity profile (Figure~\ref{fig:zk}). Committed vectors carry blinding cells, round messages
+carry random masks, Merkle leaves are salted and the container has a fixed size. Model geometry
+and special token IDs live in the private configuration leaf, so one profile has one circuit.
+The unified three-model benchmark confirms that Qwen3-4B (\code{bf16} dense), gpt-oss-20b
+(\code{mxfp4} MoE) and Qwen3-30B-A3B-FP8 (\code{fp8} block-scaled MoE) compile to the same static
+\code{circuit\_root} (\code{9baa4dc2...}) and fixed 8\,MiB container. The live vLLM HTTP
+benchmark confirms that \code{eos\_id} and \code{tool\_end\_id} are absent from \code{pub.bin}
+and that a second turn's public inputs hold no earlier hidden reasoning. As a sanity check for
+verbatim plaintext reuse, the three unified proofs share no aligned nonzero 64-byte block after
+the header; this is an empirical check, not evidence of zero knowledge.
+
+\begin{theorem}[Causal masking independence]\label{thm:mask}
+Consider an $m$-round transcript in which round $i$ sends $t_i = A_i(w, t) + L_i(r_i)$, where
+$A_i$ depends only on the witness $w$ and earlier rounds, $r_i$ is a uniform mask in a finite
+group $G_i$ and $L_i : G_i \to H_i$ is a surjective homomorphism. Then, for every transcript $t$,
+the number of mask tuples producing $t$ is the same for every witness; hence the transcript
+distribution does not depend on $w$.
+\end{theorem}
+
+\noindent In Lean: \path{MaskJoint.multiround_independent_causal}. Lean also proves surjectivity of upper-block Reed--Solomon tail blinding, the witness-dependent
+variant of Theorem~\ref{thm:mask} (\path{MaskJoint.multiround_dep_independent}), and an abstract
+relation-2 simulator theorem (\path{Fpn2EndToEnd.rel2_v2_zk_simulator_indistinguishable})
+under explicit hiding assumptions. A simulator argument for the protocol as specified is given on
+paper (Specification 03). \emph{No machine-checked proof yet connects that abstract simulator to
+the concrete deployed prover bytes.} Response timing, refusals to prove, and withheld proofs are
+outside any argument; some refusal reasons depend on hidden output.
+
+\section{Evaluation}
+\label{sec:eval}
+
+All measurements use an RTX 6000D with 84\,GB. Verification runs on the CPU of the same host in
+processes with no visible GPU; the receipts do not record the CPU model.
+
+\paragraph{Benchmarks and provenance.} Table~\ref{tab:receipts} lists the six benchmarks. They
+were frozen at different development snapshots and ran on three generations of the circuit: a
+pre-unification dense circuit with a separate dense MLP module, which captured dense
+\code{gate}/\code{up} outputs separately; an earlier unified revision; and the released unified
+circuit. All use the development budget ($8+8+8$) and 128--256-token profiles unless stated.
+Prove times count the prove stage only; trace build and witness assembly are reported
+separately. Prover VRAM figures come from \code{torch.cuda.max\_memory\_allocated()} and count the
+PyTorch allocator only. The two most recent receipts, both on the released circuit, record
+\code{prover\_engine = "python"}: the Python prover in \code{prover/} with its CuPy GPU kernels.
+An earlier three-model run on the same circuit does not record its proving engine, and the
+snapshot that produced it selects an optional Rust engine by default when that engine is built;
+we use that run only for its MoE cheat results.
+
+\begin{table}[t]
+\centering\small
+\caption{Benchmarks, the circuit each ran on, and the proving engine. Each receipt is a JSON file
+in the directory \code{benchmarks/prover/results}; ``recorded'' means the receipt stores the
+engine name.}
+\label{tab:receipts}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth} >{\raggedright\arraybackslash}p{0.27\linewidth} L >{\raggedright\arraybackslash}p{0.13\linewidth}@{}}
+\toprule
+Benchmark & Receipt & Circuit (\code{circuit\_root}) & Engine \\
+\midrule
+Unified three-model, honest runs & \path{c3_python_honest_3fam_rtx6000d} & released unified (\code{9baa4dc2...}) & Python (recorded) \\
+Unified dense cheating matrix & \path{c1_unified_qwen3_4b_rtx6000d} & released unified (\code{9baa4dc2...}) & Python (recorded) \\
+Unified three-model, MoE cheats & \path{c3_unified_multifamily_rtx6000d} & released unified (\code{9baa4dc2...}) & not recorded \\
+Live vLLM HTTP & \path{c2_live_vllm_closed_loop_rtx6000d} & earlier unified (\code{9d9b07d5...}) & Python \\
+Pre-unification dense cheating matrix & \path{c1_full_model_rtx6000d} & pre-unification dense (\code{9ac99547...}) & Python \\
+Memory / NI / 4k & \path{c4_batch_ni_longctx_rtx6000d} & pre-unification dense (\code{63ce2a27...} for \code{HASH\_GRADE\_40}) & Python \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Cheating matrix and observed escapes.} Each altered-model case runs the altered model
+to its own natural stop, then builds a proof; two additional cases edit public request or reply
+tokens on an existing proof. Table~\ref{tab:attacks} lists the 14 cases of the dense cheating
+matrix on the released unified circuit (Qwen3-4B, with Qwen3-0.6B as the impersonator) and on the
+pre-unification circuit (Qwen3-0.6B). On the released circuit, the Rust, WebAssembly and Python
+verifiers reject 13 of the 14 cases; on the pre-unification circuit they reject all \NRejected.
+Across the receipts, all \NHonest{} honest proofs are accepted: 3 in each dense matrix, 3 in each
+three-model run, and 12 live vLLM HTTP proofs across 10 positive scenario groups. Each matrix case
+is a single trial, so it shows that constraints fire rather than a detection rate.
+
+The escape on the released circuit is \code{int4} on \code{down\_proj} in all layers of Qwen3-4B:
+\emph{the forged proof was accepted by Rust, WASM and Python} at 8 FFN draws. The unified circuit
+does not capture dense \code{gate}/\code{up} outputs separately and checks FFN values against a
+coarse \code{i14} band; the pre-unification circuit captured those outputs and rejected all five
+single-projection cases. A companion analysis on an earlier unified revision
+(\code{c1\_int4\_ffn\_detectability\_rtx6000d}) records one accepted \code{int4} \code{up\_proj}
+forgery at 8 FFN draws: \code{int4} on \code{up\_proj} pushes only 3.7\% of coordinates past the
+band ($\sigma\approx 0.20 < 1/2$), for an estimated miss probability of 16.51\% at 8 FFN draws and
+$6.13\times 10^{-9}$ at 84. The same analysis estimated $2.2\times 10^{-5}$ for \code{down\_proj}
+at 8 draws, but it does not model the residual tolerance on \code{down\_proj} exactly; the observed
+escape contradicts that estimate, and the \code{down\_proj} miss rate on the unified circuit is not
+yet characterized.
+
+\begin{table}[h]
+\centering\small
+\caption{The dense cheating matrix. The altered model is Qwen3-4B on the released unified circuit
+and Qwen3-0.6B on the pre-unification circuit.}
+\label{tab:attacks}
+\begin{tabularx}{\linewidth}{@{}L r r@{}}
+\toprule
+Case & Unified & Pre-unif. \\
+\midrule
+Qwen3-0.6B answering under Qwen3-4B's \code{model\_id}; substitution of a same-shape checkpoint & 2/2 & 2/2 \\
+\code{int4} on one of \code{k}, \code{v}, \code{o}, \code{up}, \code{down} in all layers & 4/5\textsuperscript{a} & 5/5 \\
+Middle 50\% of layers bypassed & 1/1 & 1/1 \\
+First 50\% of the prompt evicted from the key--value cache & 1/1 & 1/1 \\
+Different hidden system prompt & 1/1 & 1/1 \\
+Non-canonical scale of cached values with a rebuilt trace commitment & 1/1 & 1/1 \\
+Nonzero values injected into RMSNorm padding rows of the witness & 1/1 & 1/1 \\
+Visible reply or request tokens changed after proving & 2/2 & 2/2 \\
+\midrule
+Rejected in total & 13/14 & \NRejected/\NAttacks \\
+\bottomrule
+\end{tabularx}
+
+\smallskip
+\raggedright\footnotesize\textsuperscript{a}\,The \code{down\_proj} forgery was accepted by all
+three verifiers.
+\end{table}
+
+\paragraph{Unified three-model evaluation.} Under one static \code{circuit\_root}
+(\code{9baa4dc2...}, 7.6\,MiB descriptor, 8\,MiB container) we ran live vLLM full CUDA-graph
+capture (4 waves $\times$ 8 requests, 64 generated tokens per request), online
+$C_{\mathrm{pre}}$, offline trace build and proof generation, and isolated CPU checks by the
+three verifiers on three checkpoints across two model families, with the Python prover:
+Qwen3-4B (\code{bf16} dense; \KeptQwenDense\% online retention, \TraceQwenDense\,s trace build,
+0.1\,s witness assembly, 50.1\,s prove stage), gpt-oss-20b (\code{mxfp4} MoE, 32 experts, top-4,
+attention sinks, alternating SWA, YaRN; \KeptGptOss\%, \TraceGptOss\,s, 50.5\,s, 114.2\,s) and
+Qwen3-30B-A3B-FP8 (\code{fp8} block-scaled MoE, 128 experts, top-8; \KeptQwenMoe\%,
+\TraceQwenMoe\,s, 30.7\,s, 92.8\,s). All three honest proofs verify in \UniVerifyRust\,ms (Rust),
+\UniVerifyWasm\,ms (WASM) and \UniVerifyPython\,s (Python). In the earlier run on the same circuit,
+all targeted MoE and format cheats (quantizing the back half of experts to
+\code{int4}, halving active experts from \code{top-4} to \code{top-2} and from \code{top-8} to
+\code{top-4}, dropping attention sinks, tampering \code{fp8} \code{scale\_inv} block scales, and
+cross-family impersonation) are rejected by all three verifiers. Quantizing a single tail expert
+(\code{expert 127} of 128) was hit in 2 of 8 independent challenges; the honest prover refused
+both, and all three verifiers rejected the one forged proof tested.
+
+\paragraph{Serving.} Figure~\ref{fig:throughput} shows the live vLLM HTTP run on Qwen3-4B
+(\NReqs{} concurrent requests, \NGenTokens{} generated tokens) and the three in-process
+online-commitment runs of the unified benchmark (4 waves $\times$ 8 requests, 64 generated
+tokens per request). Each baseline already uses \code{fp32} accumulation. In the live run,
+capture alone keeps \KeptCapture\% (\TpCapture{} tokens/s), full in-process online commitment
+keeps \KeptFull\% (\TpFull{}), and the live HTTP server keeps \KeptHttp\% (\TpHttp{}, median of
+three runs). On Qwen3-30B-A3B-FP8, in-process online commitment drops to \KeptQwenMoe\% because of
+host-side sponge serialization and PCIe copies; moving hashing to device-side streaming
+checkpoints is planned for v2.1.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig5_vllm_throughput.pdf}
+\caption{Online throughput up to the return of the receipt, for the live vLLM HTTP run and the
+three unified-circuit checkpoints.}
+\label{fig:throughput}
+\end{figure}
+
+\paragraph{Sizes and verification.} In \code{post\_commit} mode the receipt is \ReceiptBytes\,B,
+the stateless response extension \WireBytes\,B, the optional state blob \StateBytes\,B, and the
+proof \ProofBytes\,B. Over all \NHonest{} honest proofs in the five receipts that contain them,
+verification takes \VerifyRust\,ms in Rust, \VerifyWasm\,ms in WebAssembly under wasmtime, and
+\VerifyPython\,s in pure Python (Figure~\ref{fig:cost}). The same Rust verifier compiles to a
+289\,KB WebAssembly module bundled with a 64-row demonstration proof
+(\code{node core/wasm/test\_demo\_bundle.mjs}: $\approx$10\,ms steady-state, $\approx$33\,ms
+first call; users can also time it offline in their own browser via \code{docs/index.html}).
+The repository also ships one honest Qwen3-4B proof from the released circuit with its descriptor,
+public inputs and statement; \code{demo/verify\_real\_llm\_bundle.py} recomputes both pins from
+the raw bytes, verifies the proof with all three verifiers on a CPU, and checks that a one-byte
+tamper and a wrong statement pin are rejected.
+
+\paragraph{Proving, 4k context, and one-shot NI.} Committing a checkpoint once takes
+40--\CommitSmall\,s (0.6B), 223--247\,s (4B), 607--621\,s (20B MoE) and 970--987\,s (30B FP8 MoE).
+In the unified dense cheating matrix, three honest proofs (two Qwen3-4B, one Qwen3-0.6B) took
+42.5--49.4\,s in the prove stage with the Python prover. On the live
+vLLM HTTP server, \NLive{} Qwen3-4B proofs took \ProveLiveLo--\ProveLiveHi\,s each in the
+pure-Python prove stage, \CostRatio{} times the batch-amortized serving time per request
+($1.0828/8 = 0.13535$\,s). The ratio compares the prove stage alone with the serving time of 8
+concurrent requests; witness preparation and queueing are excluded. The memory / NI / 4k
+benchmark (pre-unification circuit) measured peak process-tree PSS of 24.1\,GiB for Qwen3-4B at
+$B=16$ (other workloads report RSS: 52.0\,GiB in the pre-unification dense cheating matrix and
+\RssQwenDense\,GiB for Qwen3-4B in the unified benchmark). One-shot non-interactive mode (\code{NI}, \code{challenge\_mode = 0}, $B=8$)
+extracted 1.76\,MiB proof slices and released raw activation pages in 0.06\,s post-commit, at
+1.04\% online throughput retention (5.98 vs.\ 574.34\,tok/s), 704\,B maximum receipt, and
+19.0\,s/req amortized over 151.8\,s of batch proving. At the \code{HASH\_GRADE\_40} draw size
+($84+84+42$ draws, $Q=128$), Qwen3-0.6B proved in 18.5\,s with \code{challenge\_mode = 1} and a
+fixed fixture challenge, and Qwen3-4B (\code{circuit\_root} \code{63ce2a27...}) in 42.4\,s in
+\code{NI} mode (\code{challenge\_mode = 0}). The $2^{-42}$ per-pool bound of
+Proposition~\ref{prop:miss} applies to an independently challenged \code{post\_commit} fixed
+commitment at $\sigma\ge 1/2$, not to \code{NI} grinding. A 4k-context run on \code{Qwen3-0.6B}
+($t_{\mathrm{pad}}=4096$, 4{,}090 prompt tokens) proved in 37.4\,s after 43.8\,s of trace
+commitment and rejected 50\% KV eviction. Python-side batching achieved only
+1.02--1.20$\times$ wall speedup across $B=8$ and $B=16$ because host witness assembly dominated;
+v2.1 targets a Rust/CUDA prover and true multi-request GPU batching.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig6_verify_and_proof.pdf}
+\caption{Verification time, network objects, and proving cost.}
+\label{fig:cost}
+\end{figure}
+
+\section{Limitations and open work}
+\label{sec:limits}
+
+\paragraph{Sampling.} The welded circuit does not check that a reply token is the top choice, lies
+in the top-$p$ set, or follows a keyed random draw. A provider holding the weights can draft text
+with a cheaper model and run one honest forward pass of the committed model over it. Specification
+06 and the standalone Lean module \code{VariantASampling} analyze sampling verification; circuit
+integration is planned for v2.1. FlashProve already verifies token selection for its integer model
+\cite{RAC26,Ant26}.
+
+\paragraph{Coverage and quantization granularity.} Spot checking leaves non-negligible miss
+probabilities for localized cheats ($\sigma < 1/2$, Table~\ref{tab:miss}); at the development
+budget a defect in one stratum faces only four draws. On the released circuit, an \code{int4}
+\code{down\_proj} forgery on Qwen3-4B was accepted at 8 FFN draws, with a miss rate we have not
+yet characterized; the companion analysis recorded one accepted \code{int4} \code{up\_proj}
+forgery (estimated 16.51\% miss at 8 draws and $6.13\times 10^{-9}$ at 84); and the single tail
+expert was hit in only 2 of 8 challenges. One producer position per attention draw ties cached keys and values to their inputs.
+Finer-grained single-projection \code{int8} substitutions also remain inside the coarse v2.0
+bands. One-shot \code{NI} mode does not defend against a grinding first-party provider (and had
+1.04\% online throughput retention); \code{post\_commit} is required for first-party threats.
+Moving to fine-grid per-cell relative boxes, stratified daily draws, and full-coverage audit tiers
+is the core of v2.1.
+
+\paragraph{Serving overhead, context length, and scale.} Online retention on Qwen3-30B-A3B-FP8 is
+\KeptQwenMoe\%, below our 50\% target. End-to-end proofs use 128--256-token profiles, with one 4k run on
+\code{Qwen3-0.6B}; 16k--32k contexts, multi-GPU sharded proving, and 100B+ checkpoints remain
+open, whereas FlashProve already proves a 400B-parameter model. Proving cost
+(\CostRatio{}$\times$ batch-amortized serving time on live Qwen3-4B, and 50--114\,s per proof
+across the three unified checkpoints, with the Python prover) remains the primary practical barrier, targeted by a Rust/CUDA prover and GPU batching in v2.1.
+
+\paragraph{Theory.} The conditional relation-2 theorem covers the descriptor decoded by the Lean
+verifier, which is a formal model of the deployed verifiers rather than a mechanized statement
+about them. Lowering from the Python circuit generator to the descriptor, full-trace pool
+correspondence, adaptive PCS proximity, and a concrete prover-byte ZK simulator remain outside
+Lean. The integer bands have no measured false-rejection rate beyond the benchmark runs, and there
+has been no independent security audit.
+
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Proofs of inference.} Sumcheck-based arguments for layered circuits
+\cite{GKR15,Tha13}, with zero-knowledge sumchecks \cite{CFS17,XZZ19} and logarithmic-derivative
+lookups \cite{Hab22,PH23}, underlie most specialized systems. zkCNN \cite{LXZ21}, ZKML
+\cite{CWSK24}, zkLLM \cite{SLZ24} and zkGPT \cite{QSL25} prove arithmetized or quantized models in
+full.
+
+FlashProve \cite{RAC26,Ant26} proves every layer of a 400B-parameter integer MoE (the shape of
+Llama~4 Maverick, from a 4-bit checkpoint) with a hash-based interactive oracle proof, on one H100
+at about 110 prefill tokens per second, roughly 71--94 times the per-GPU prefill cost of stock
+vLLM. It verifies reply-token selection, by exact greedy match or by a clipped-gap policy
+designed for floating-point vLLM serving, which its documentation states has not yet run live as
+one service on a trained model. Its soundness is machine-checked in Lean for its Lean verifier,
+and completeness and zero knowledge are machine-checked for its protocol, for one request per
+proof. On the units it covers its guarantee is much stronger than ours. It publishes the
+architecture, targets the integer model, and replaces its masked leaf tables after a fixed number
+of batches. FlashProve-Next makes different choices: it proves alongside a live vLLM server running
+unmodified native checkpoints, keeps a weight commitment that openings do not deplete, compiles
+dense and MoE models to one circuit that hides the architecture and private context, and gives a
+spot-check guarantee in place of full coverage. The two systems are complementary.
+
+Seal-then-sample proofs \cite{LY26} share our order of commitment and sampling, on a fixed-point
+model and without blinding. Hollow-weight attacks \cite{GLL26} show that a committed-weights
+statement need not imply proportional compute when the architecture is public and the weights are
+unconstrained.
+
+\paragraph{Verification without proofs.} Fingerprints and re-execution with the same seed
+\cite{ODP25,KRR25}, learned checks on hidden representations \cite{SLZJZ24} and refereed
+delegation across replicas \cite{AST25} are effective when the verifier, or a set of replicas,
+holds the weights and the plaintext context, which a client of a closed model does not.
+
+\section*{Reproducibility}
+Figures and the numbers in this report are generated from the receipts under \code{benchmarks/}
+by \code{paper/figures/gen\_all\_figures.py}. Tables~\ref{tab:claims}, \ref{tab:receipts} and
+\ref{tab:attacks} summarize them by hand; Table~\ref{tab:miss} is calculated from
+$(1-\sigma)^m$. \code{REVIEW.md} maps every receipt to its circuit and snapshot.
+\code{demo/verify\_real\_llm\_bundle.py} checks the bundled Qwen3-4B proof without a GPU or
+weights.
+\code{lean/check.sh} checks the Lean library and \code{lean/STATEMENTS.html} shows statements
+beside their source. Wire formats are specified in \code{specs/11-wire-format.md}.
+
+\bibliographystyle{plain}
+\begingroup\raggedright
+\bibliography{references}
+\endgroup
+
+\end{document}

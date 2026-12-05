@@ -1,0 +1,31 @@
+[package]
+name = "fpn-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "FlashProve-Next standalone WASM32 browser verifier for FPN2 Relation 2: a linear-memory C ABI over fpn-core (zero third-party crates)"
+publish = false
+
+# `cdylib` -> a single freestanding `fpn_wasm.wasm` (no wasm-bindgen / JS glue; see `fpn_verify.mjs`).
+[lib]
+name = "fpn_wasm"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+# Intentionally ONLY the in-tree verifier core. No third-party crates, including dev-dependencies.
+[dependencies]
+fpn-core = { path = ".." }
+
+[dev-dependencies]
+
+# Standalone workspace: keeps this crate (and its Cargo.lock) independent of `core/`.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = true
+# Drop the `name` custom section (~13 KB); exports are unaffected.
+strip = true

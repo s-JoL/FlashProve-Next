@@ -15,7 +15,7 @@ Five frozen data types describe *what* a deployment computes, never *which GPU* 
 
 Honesty rules baked into the data (``Calibration``):
 
-* ``bf16_fp32acc`` is pinned to the constants of ``flashprove_next.certified.Contract`` (specs/06 §1.2 ``R32``) and is
+* ``bf16_fp32acc`` is pinned to the specs/06 §1.2 ``R32`` constants (``tests/unit/test_capture_and_format.py``) and is
   the only entry measured on hardware (RTX 4070 Ti SUPER / sm_89; Hopper recalibration is gate M3-1).
 * Every FP8 / MXFP8 / MXFP4 / FP16-attention entry is ``SCHEMA_ONLY``: it fixes the *shape* of the contract so that the
   rest of the stack can be written against it today, but its numeric parameters are NOT calibrated radii.
@@ -458,7 +458,7 @@ class ProfileCap:
 
 
 # --- built-in contracts -------------------------------------------------------------------------------------------
-# bf16_fp32acc == flashprove_next.certified.Contract (R32): u_store 2^-8, u_acc 2^-24, h(n)=ceil(n/16)+64,
+# bf16_fp32acc == specs/06 §1.2 R32: u_store 2^-8, u_acc 2^-24, h(n)=ceil(n/16)+64,
 # u_elem 2^-21, eta 2^-126, u_P 2^-8, B_c 64, split_steps 8.
 _BF16_FP32ACC = RoundingContract(
     name="bf16_fp32acc",

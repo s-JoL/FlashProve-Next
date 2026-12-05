@@ -59,6 +59,14 @@ class Spool:
         assert state in STATES and valid_id(pid)
         return os.path.join(self.root, state, pid + ext)
 
+    @staticmethod
+    def _fsync_dir(dpath: str) -> None:
+        dfd = os.open(dpath, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
     def _atomic_write(self, path, data):
         tmp = path + ".tmp.%d" % os.getpid()
         old = os.umask(0o077)
@@ -69,6 +77,7 @@ class Spool:
         finally:
             os.umask(old)
         os.replace(tmp, path)
+        self._fsync_dir(os.path.dirname(path))
 
     # ---------------------------------------------------------------- server side
     def submit(self, pid, job):

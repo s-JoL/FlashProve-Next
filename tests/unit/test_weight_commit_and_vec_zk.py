@@ -22,8 +22,8 @@ import unittest
 
 import numpy as np
 
-from flashprove_next.field import CPU as X
-from flashprove_next.field import P
+from fpn_prover.backend.field import CPU as X
+from fpn_prover.backend.field import P
 from fpn_prover.backend import cuda_engine as CE
 from fpn_prover.backend import folded_air as FA
 from fpn_prover.backend import folded_vec as FV

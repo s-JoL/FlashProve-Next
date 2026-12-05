@@ -126,8 +126,8 @@
       <span class="zh">协议与线格式规范（<code>specs/01–11</code>）</span>
     </h1>
     <p class="lead">
-      <span class="en">Eleven self-contained specifications defining the relation, security proofs, serving semantics, commitment schemes, and the <code>FPN2</code> binary container format. For the unified technical report, see <a href="paper/FlashProve-Next.pdf">FlashProve-Next.pdf</a>.</span>
-      <span class="zh">11 份独立规范，覆盖证明陈述、安全性证明、线上推理语义、承诺构造与 <code>FPN2</code> 二进制容器线格式。英文完整论文见 <a href="paper/FlashProve-Next.pdf">FlashProve-Next.pdf</a>。</span>
+      <span class="en">Eleven self-contained specifications: <code>01</code>–<code>10</code> define the target protocol design (including token-sampling proofs and ideal leakage models), while <code>11</code> defines the deployed <code>FPN2</code> binary container format. For what v2.0 actually enforces and leaves open (sampling is not yet in the welded circuit; concrete prover-byte ZK simulation, timing, and refusal channels remain outside formal bounds), see <a href="paper/FlashProve-Next.pdf">FlashProve-Next.pdf</a>.</span>
+      <span class="zh">11 份独立规范：<code>01</code>–<code>10</code> 定义完整目标协议设计（含词元采样证明与理想泄露模型），<code>11</code> 定义实装的 <code>FPN2</code> 容器线格式。v2.0 实际已证与未证边界（焊合电路尚未验证词元采样；具体证明器字节模拟器、时序与拒证渠道亦在形式化之外）请以 <a href="paper/FlashProve-Next.pdf">FlashProve-Next.pdf</a> 为准。</span>
     </p>
 
     <div class="spec-grid">
@@ -153,7 +153,7 @@
         <div>
           <div class="card-num">SPEC 03 · ZERO KNOWLEDGE</div>
           <h3><span class="en">Zero Knowledge &amp; Explicit Leakage</span><span class="zh">严格零知识与显式信息边界</span></h3>
-          <p><span class="en">Proves that nothing leaks beyond standard API outputs: fixed-size proof containers, scheduled release times, salted roots for empty replies, causal multi-round masking, and key isolation.</span><span class="zh">证明除标准 API 原本返回的信息外不泄露任何模型与上下文机密：定长证明容器、固定释放时刻、多轮盲化均匀性与采样密钥轮换隔离。</span></p>
+          <p><span class="en">Target protocol design: paper simulator argument and explicit leakage model (fixed-size containers, scheduled release, salted roots for empty replies, causal multi-round masking, key isolation). Concrete prover-byte simulation, timing, and refusals remain open in v2.0.</span><span class="zh">目标协议设计：纸面模拟器论证与显式泄露边界（定长容器、固定释放、空回复加盐、多轮盲化均匀性与密钥隔离）。v2.0 尚未将模拟器连接到具体证明器字节，时序与拒证渠道亦在形式化之外。</span></p>
         </div>
         <a class="file-link" target="_blank" rel="noopener" href="https://github.com/s-JoL/FlashProve-Next/blob/main/specs/03-zero-knowledge.md">specs/03-zero-knowledge.md →</a>
       </div>

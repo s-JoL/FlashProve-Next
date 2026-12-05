@@ -24,12 +24,15 @@ use crate::verify::{Policy, RejectCode};
 use crate::wire::Fpn2Header;
 
 pub const DESC_MAGIC: &[u8; 8] = b"FPN2DESC";
+pub const PUB_MAGIC: &[u8; 8] = b"FPN2PUB\0";
 pub const DESC_VERSION: u16 = 1;
+pub const DESC_VERSION_V2: u16 = 2;
 pub const PERSONAL_CDESC: &[u8; 16] = b"FPN2-CDESC-v2\0\0\0";
 pub const PERSONAL_STMT: &[u8; 16] = b"FPN2-STMT-v2\0\0\0\0";
-/// Minimum rate-1/8 Basefold queries required under `SecurityTier::Standard` (matches `fpn2-folded-air-v1`
-/// and `fpn2-folded-vec-n22-v1`).
+/// Minimum rate-1/8 Basefold queries required under `SecurityTier::Standard` for v1 (`DESC_VERSION = 1`).
 pub const MIN_STANDARD_QUERIES: usize = 72;
+/// Unique-decoding rate-1/8 query floor (`(9/16)^128 <= 2^-106`) enforced on multi-phase v2 (`DESC_VERSION = 2`).
+pub const MIN_STANDARD_QUERIES_V2: usize = 128;
 
 // ----------------------------------------------------------------------------- CircuitDesc AST & types
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,26 +51,97 @@ pub struct ViewRef {
     pub fixed: Vec<(usize, u8)>,
 }
 
-/// Compact symbolic expression AST over sumcheck/GKR cube variables `r[0..nv]` and view claims.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Compact arena-indexed symbolic expression AST over sumcheck/GKR cube variables and view claims.
+/// Stored in a contiguous `AstArena` so WASM32 and native verifiers perform zero per-node heap allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AstNode {
     Const(Fp3),
-    ViewAtom(usize),
-    EqZc(Vec<usize>),
+    ViewAtom(u32),
+    EqZc {
+        start: u32,
+        len: u8,
+    },
     SelLt {
-        vars: Vec<usize>,
+        vars_start: u32,
+        vars_len: u8,
         limit: u64,
-        fixed: Vec<(usize, u8)>,
+        fix_start: u32,
+        fix_len: u8,
     },
     IndexP {
-        vars: Vec<usize>,
+        vars_start: u32,
+        vars_len: u8,
         scale: Fp3,
-        fixed: Vec<(usize, u8)>,
+        fix_start: u32,
+        fix_len: u8,
     },
-    Add(Box<AstNode>, Box<AstNode>),
-    Sub(Box<AstNode>, Box<AstNode>),
-    Mul(Box<AstNode>, Box<AstNode>),
-    Scale(Fp3, Box<AstNode>),
+    Add(u32, u32),
+    Sub(u32, u32),
+    Mul(u32, u32),
+    Scale(Fp3, u32),
+    /// Fiat–Shamir `Fp3` challenge squeezed at the end of declarative commit phase `phase` (v2 only).
+    Challenge {
+        phase: u8,
+        idx: u16,
+    },
+    /// Public `Fp` scalar input `public_inputs.vals[idx]` (v2 only; absorbed into Fiat–Shamir).
+    Public(u16),
+    /// Exact Horner evaluation of `public_inputs.seqs[seq_idx]` at `Challenge(phase, ch_idx)` (v2 only).
+    PublicHorner {
+        seq_idx: u16,
+        phase: u8,
+        ch_idx: u16,
+    },
+}
+
+/// Contiguous zero-fragmentation AST storage for a GKR batch or Sumcheck instance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AstArena {
+    pub nodes: Vec<AstNode>,
+    pub vars: Vec<u8>,
+    pub fixed: Vec<(u8, u8)>,
+}
+
+/// Canonical public inputs bound to a `DESC_VERSION_V2` Relation 2 statement (`FPN2PUB\0`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicInputs {
+    pub vals: Vec<Fp>,
+    pub seqs: Vec<Vec<Fp>>,
+}
+
+pub fn decode_public_inputs(raw: &[u8]) -> Result<PublicInputs, RejectCode> {
+    let mut c = Cur { b: raw, off: 0 };
+    if c.take(8)? != PUB_MAGIC {
+        return Err(RejectCode::Magic);
+    }
+    let n_vals = c.u16_count(8)?;
+    let mut vals = Vec::with_capacity(n_vals);
+    for _ in 0..n_vals {
+        let v = Fp::decode(c.take(8)?).map_err(|_| RejectCode::NonCanonical)?;
+        vals.push(v);
+    }
+    let n_seqs = c.u16_count(4)?;
+    let mut seqs = Vec::with_capacity(n_seqs);
+    for _ in 0..n_seqs {
+        let len = c.u32_count(8)?;
+        let mut seq = Vec::with_capacity(len);
+        for _ in 0..len {
+            let v = Fp::decode(c.take(8)?).map_err(|_| RejectCode::NonCanonical)?;
+            seq.push(v);
+        }
+        seqs.push(seq);
+    }
+    if c.remaining() != 0 {
+        return Err(RejectCode::Length);
+    }
+    Ok(PublicInputs { vals, seqs })
+}
+
+/// One declarative commit-then-squeeze phase in a multi-phase `CircuitDesc` v2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhaseDesc {
+    pub n_groups: usize,
+    pub n_challenges: usize,
 }
 
 /// One aligned lookup block inside a GKR batch (strictly linear numerator: const 1 or linear AST).
@@ -76,8 +150,8 @@ pub struct GkrBlockDesc {
     pub offset: usize,
     pub nbits: usize,
     pub tid: u64,
-    pub col_exprs: Vec<AstNode>,
-    pub num_expr: Option<AstNode>,
+    pub col_exprs: Vec<u32>,
+    pub num_expr: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +160,7 @@ pub struct GkrBatchDesc {
     pub m_mask: usize,
     pub aux_place: VecPlace,
     pub view_refs: Vec<ViewRef>,
+    pub arena: AstArena,
     pub blocks: Vec<GkrBlockDesc>,
 }
 
@@ -96,14 +171,19 @@ pub struct SumcheckDesc {
     pub n_constraints: usize,
     pub mask_place: VecPlace,
     pub view_refs: Vec<ViewRef>,
-    pub constraints: Vec<AstNode>,
+    pub arena: AstArena,
+    pub constraints: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CircuitDesc {
+    pub version: u16,
     pub n_max: usize,
     pub queries: usize,
     pub group_ns: Vec<usize>,
+    pub phases: Vec<PhaseDesc>,
+    pub n_public_vals: usize,
+    pub n_public_seqs: usize,
     pub gkr_batches: Vec<GkrBatchDesc>,
     pub sumchecks: Vec<SumcheckDesc>,
 }
@@ -226,6 +306,7 @@ fn decode_view_ref(
     group_ns: &[usize],
     queries: usize,
     cube_nv: usize,
+    forbid_boolean_fixed: bool,
 ) -> Result<ViewRef, RejectCode> {
     let place = decode_place(c, group_ns, queries)?;
     let shift = c.i32()?;
@@ -256,6 +337,11 @@ fn decode_view_ref(
             return Err(RejectCode::NonCanonical);
         }
     }
+    // ZK descriptor admissibility (specs/03 §4.8): v2 rejects 1-cell / all-Boolean-fixed views
+    // that would evaluate a committed witness coefficient at a fixed Boolean point in the clear.
+    if forbid_boolean_fixed && (place.nbits == 0 || varmap.iter().all(|v| v.is_none())) {
+        return Err(RejectCode::NonCanonical);
+    }
     let flen = c.u8()? as usize;
     c.check_count(flen, 2)?;
     let mut fixed = Vec::with_capacity(flen);
@@ -276,118 +362,180 @@ fn decode_view_ref(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_ast(
     c: &mut Cur<'_>,
+    arena: &mut AstArena,
     depth: usize,
     cube_nv: usize,
     n_views: usize,
     allow_eqzc: bool,
-) -> Result<AstNode, RejectCode> {
+    phases: &[PhaseDesc],
+    n_public_vals: usize,
+    n_public_seqs: usize,
+    allow_v2: bool,
+) -> Result<u32, RejectCode> {
     if depth > 64 {
         return Err(RejectCode::Length);
     }
-    match c.u8()? {
-        0 => Ok(AstNode::Const(c.fp3()?)),
+    let node = match c.u8()? {
+        0 => AstNode::Const(c.fp3()?),
         1 => {
-            let idx = c.u32()? as usize;
-            if idx >= n_views {
+            let idx = c.u32()?;
+            if (idx as usize) >= n_views {
                 return Err(RejectCode::NonCanonical);
             }
-            Ok(AstNode::ViewAtom(idx))
+            AstNode::ViewAtom(idx)
         }
         2 => {
             if !allow_eqzc {
                 return Err(RejectCode::NonCanonical);
             }
-            let n = c.u8()? as usize;
-            c.check_count(n, 1)?;
-            let mut vars = Vec::with_capacity(n);
+            let n = c.u8()?;
+            c.check_count(n as usize, 1)?;
+            let start = arena.vars.len() as u32;
             for _ in 0..n {
-                let v = c.u8()? as usize;
-                if v >= cube_nv {
+                let v = c.u8()?;
+                if (v as usize) >= cube_nv {
                     return Err(RejectCode::NonCanonical);
                 }
-                vars.push(v);
+                arena.vars.push(v);
             }
-            Ok(AstNode::EqZc(vars))
+            AstNode::EqZc { start, len: n }
         }
         3 => {
-            let n = c.u8()? as usize;
+            let n = c.u8()?;
             if n > 63 {
                 return Err(RejectCode::NonCanonical);
             }
-            c.check_count(n, 1)?;
-            let mut vars = Vec::with_capacity(n);
+            c.check_count(n as usize, 1)?;
+            let vars_start = arena.vars.len() as u32;
             for _ in 0..n {
-                let v = c.u8()? as usize;
-                if v >= cube_nv {
+                let v = c.u8()?;
+                if (v as usize) >= cube_nv {
                     return Err(RejectCode::NonCanonical);
                 }
-                vars.push(v);
+                arena.vars.push(v);
             }
             let limit = c.u64()?;
-            let fn_ = c.u8()? as usize;
-            c.check_count(fn_, 2)?;
-            let mut fixed = Vec::with_capacity(fn_);
+            let fn_ = c.u8()?;
+            c.check_count(fn_ as usize, 2)?;
+            let fix_start = arena.fixed.len() as u32;
             for _ in 0..fn_ {
-                let v = c.u8()? as usize;
+                let v = c.u8()?;
                 let b = c.u8()?;
-                if v >= cube_nv || b > 1 {
+                if (v as usize) >= cube_nv || b > 1 {
                     return Err(RejectCode::NonCanonical);
                 }
-                fixed.push((v, b));
+                arena.fixed.push((v, b));
             }
-            Ok(AstNode::SelLt { vars, limit, fixed })
+            AstNode::SelLt {
+                vars_start,
+                vars_len: n,
+                limit,
+                fix_start,
+                fix_len: fn_,
+            }
         }
         4 => {
-            let n = c.u8()? as usize;
+            let n = c.u8()?;
             if n > 63 {
                 return Err(RejectCode::NonCanonical);
             }
-            c.check_count(n, 1)?;
-            let mut vars = Vec::with_capacity(n);
+            c.check_count(n as usize, 1)?;
+            let vars_start = arena.vars.len() as u32;
             for _ in 0..n {
-                let v = c.u8()? as usize;
-                if v >= cube_nv {
+                let v = c.u8()?;
+                if (v as usize) >= cube_nv {
                     return Err(RejectCode::NonCanonical);
                 }
-                vars.push(v);
+                arena.vars.push(v);
             }
             let scale = c.fp3()?;
-            let fn_ = c.u8()? as usize;
-            c.check_count(fn_, 2)?;
-            let mut fixed = Vec::with_capacity(fn_);
+            let fn_ = c.u8()?;
+            c.check_count(fn_ as usize, 2)?;
+            let fix_start = arena.fixed.len() as u32;
             for _ in 0..fn_ {
-                let v = c.u8()? as usize;
+                let v = c.u8()?;
                 let b = c.u8()?;
-                if v >= cube_nv || b > 1 {
+                if (v as usize) >= cube_nv || b > 1 {
                     return Err(RejectCode::NonCanonical);
                 }
-                fixed.push((v, b));
+                arena.fixed.push((v, b));
             }
-            Ok(AstNode::IndexP { vars, scale, fixed })
+            AstNode::IndexP {
+                vars_start,
+                vars_len: n,
+                scale,
+                fix_start,
+                fix_len: fn_,
+            }
         }
-        5 => Ok(AstNode::Add(
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-        )),
-        6 => Ok(AstNode::Sub(
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-        )),
-        7 => Ok(AstNode::Mul(
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-            Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-        )),
+        5 => {
+            let a = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            let b = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            AstNode::Add(a, b)
+        }
+        6 => {
+            let a = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            let b = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            AstNode::Sub(a, b)
+        }
+        7 => {
+            let a = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            let b = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            AstNode::Mul(a, b)
+        }
         8 => {
             let s = c.fp3()?;
-            Ok(AstNode::Scale(
-                s,
-                Box::new(decode_ast(c, depth + 1, cube_nv, n_views, allow_eqzc)?),
-            ))
+            let a = decode_ast(c, arena, depth + 1, cube_nv, n_views, allow_eqzc, phases, n_public_vals, n_public_seqs, allow_v2)?;
+            AstNode::Scale(s, a)
         }
-        _ => Err(RejectCode::NonCanonical),
-    }
+        9 => {
+            if !allow_v2 {
+                return Err(RejectCode::NonCanonical);
+            }
+            let phase = c.u8()?;
+            let idx = c.u16()?;
+            if (phase as usize) >= phases.len() || (idx as usize) >= phases[phase as usize].n_challenges {
+                return Err(RejectCode::NonCanonical);
+            }
+            AstNode::Challenge { phase, idx }
+        }
+        10 => {
+            if !allow_v2 {
+                return Err(RejectCode::NonCanonical);
+            }
+            let idx = c.u16()?;
+            if (idx as usize) >= n_public_vals {
+                return Err(RejectCode::NonCanonical);
+            }
+            AstNode::Public(idx)
+        }
+        11 => {
+            if !allow_v2 {
+                return Err(RejectCode::NonCanonical);
+            }
+            let seq_idx = c.u16()?;
+            let phase = c.u8()?;
+            let ch_idx = c.u16()?;
+            if (seq_idx as usize) >= n_public_seqs
+                || (phase as usize) >= phases.len()
+                || (ch_idx as usize) >= phases[phase as usize].n_challenges
+            {
+                return Err(RejectCode::NonCanonical);
+            }
+            AstNode::PublicHorner {
+                seq_idx,
+                phase,
+                ch_idx,
+            }
+        }
+        _ => return Err(RejectCode::NonCanonical),
+    };
+    let id = u32::try_from(arena.nodes.len()).map_err(|_| RejectCode::Length)?;
+    arena.nodes.push(node);
+    Ok(id)
 }
 
 pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
@@ -395,7 +543,8 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
     if c.take(8)? != DESC_MAGIC {
         return Err(RejectCode::Magic);
     }
-    if c.u16()? != DESC_VERSION {
+    let version = c.u16()?;
+    if version != DESC_VERSION && version != DESC_VERSION_V2 {
         return Err(RejectCode::Version);
     }
     let n_max = c.u8()? as usize;
@@ -406,6 +555,46 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
         group_ns.push(c.u8()? as usize);
     }
     let _ = MultiPcsLayout::new(n_max, queries, group_ns.clone())?;
+
+    let (phases, n_public_vals, n_public_seqs) = if version == DESC_VERSION_V2 {
+        let n_phases = c.u8_count(4)?;
+        if !(1..=64).contains(&n_phases) {
+            return Err(RejectCode::NonCanonical);
+        }
+        let mut ps = Vec::with_capacity(n_phases);
+        let mut g_sum = 0usize;
+        for _ in 0..n_phases {
+            let ng = c.u16()? as usize;
+            let nch = c.u16()? as usize;
+            if nch > 4096 {
+                return Err(RejectCode::NonCanonical);
+            }
+            g_sum = g_sum.checked_add(ng).ok_or(RejectCode::NonCanonical)?;
+            ps.push(PhaseDesc {
+                n_groups: ng,
+                n_challenges: nch,
+            });
+        }
+        if g_sum != n_groups {
+            return Err(RejectCode::NonCanonical);
+        }
+        let npv = c.u16()? as usize;
+        let nps = c.u16()? as usize;
+        if npv > 4096 || nps > 256 {
+            return Err(RejectCode::NonCanonical);
+        }
+        (ps, npv, nps)
+    } else {
+        (
+            vec![PhaseDesc {
+                n_groups,
+                n_challenges: 0,
+            }],
+            0,
+            0,
+        )
+    };
+    let allow_v2 = version == DESC_VERSION_V2;
 
     let n_gkr = c.u16_count(18)?;
     let mut gkr_batches = Vec::with_capacity(n_gkr);
@@ -420,9 +609,10 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
         let n_views = c.u32_count(13)?;
         let mut view_refs = Vec::with_capacity(n_views);
         for _ in 0..n_views {
-            view_refs.push(decode_view_ref(&mut c, &group_ns, queries, s)?);
+            view_refs.push(decode_view_ref(&mut c, &group_ns, queries, s, allow_v2)?);
         }
         let n_blocks = c.u32_count(15)?;
+        let mut arena = AstArena::default();
         let mut blocks = Vec::with_capacity(n_blocks);
         let mut intervals: Vec<(usize, usize)> = Vec::with_capacity(n_blocks);
         let half = gl.half();
@@ -452,12 +642,12 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
             let n_cols = c.u8_count(1)?;
             let mut col_exprs = Vec::with_capacity(n_cols);
             for _ in 0..n_cols {
-                col_exprs.push(decode_ast(&mut c, 0, nbits, n_views, false)?);
+                col_exprs.push(decode_ast(&mut c, &mut arena, 0, nbits, n_views, false, &phases, n_public_vals, n_public_seqs, allow_v2)?);
             }
             let num_kind = c.u8()?;
             let num_expr = match num_kind {
                 0 => None,
-                1 => Some(decode_ast(&mut c, 0, nbits, n_views, false)?),
+                1 => Some(decode_ast(&mut c, &mut arena, 0, nbits, n_views, false, &phases, n_public_vals, n_public_seqs, allow_v2)?),
                 // Reject unbound tag 2 and any other unknown tag fail-closed!
                 _ => return Err(RejectCode::NonCanonical),
             };
@@ -481,6 +671,7 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
             m_mask,
             aux_place,
             view_refs,
+            arena,
             blocks,
         });
     }
@@ -501,11 +692,16 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
         let n_views = c.u32_count(13)?;
         let mut view_refs = Vec::with_capacity(n_views);
         for _ in 0..n_views {
-            view_refs.push(decode_view_ref(&mut c, &group_ns, queries, nv)?);
+            view_refs.push(decode_view_ref(&mut c, &group_ns, queries, nv, allow_v2)?);
         }
+        let mut arena = AstArena {
+            nodes: Vec::with_capacity(n_constraints.saturating_mul(8).min(c.remaining())),
+            vars: Vec::new(),
+            fixed: Vec::new(),
+        };
         let mut constraints = Vec::with_capacity(n_constraints);
         for _ in 0..n_constraints {
-            constraints.push(decode_ast(&mut c, 0, nv, n_views, true)?);
+            constraints.push(decode_ast(&mut c, &mut arena, 0, nv, n_views, true, &phases, n_public_vals, n_public_seqs, allow_v2)?);
         }
         sumchecks.push(SumcheckDesc {
             nv,
@@ -513,6 +709,7 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
             n_constraints,
             mask_place,
             view_refs,
+            arena,
             constraints,
         });
     }
@@ -521,9 +718,13 @@ pub fn decode_circuit_desc(raw: &[u8]) -> Result<CircuitDesc, RejectCode> {
         return Err(RejectCode::Length);
     }
     Ok(CircuitDesc {
+        version,
         n_max,
         queries,
         group_ns,
+        phases,
+        n_public_vals,
+        n_public_seqs,
         gkr_batches,
         sumchecks,
     })
@@ -602,38 +803,91 @@ fn mle_shift_signed(r: &[Fp3], alpha: &[Fp3], delta: i32) -> Fp3 {
     }
 }
 
-fn eval_ast(node: &AstNode, r: &[Fp3], r_zc: &[Fp3], view_vals: &[Fp3]) -> Fp3 {
-    match node {
-        AstNode::Const(c) => *c,
-        AstNode::ViewAtom(idx) => view_vals[*idx],
-        AstNode::EqZc(vars) => {
+fn ind_fixed_u8(fixed: &[(u8, u8)], r: &[Fp3]) -> Fp3 {
+    let mut acc = Fp3::ONE;
+    for &(v, b) in fixed {
+        let rv = r[v as usize];
+        acc = acc.mul(if b == 1 { rv } else { Fp3::ONE.sub(rv) });
+    }
+    acc
+}
+
+fn eval_ast(
+    arena: &AstArena,
+    node_id: u32,
+    r: &[Fp3],
+    r_zc: &[Fp3],
+    view_vals: &[Fp3],
+    challenges: &[Vec<Fp3>],
+    pub_inputs: &PublicInputs,
+) -> Fp3 {
+    match arena.nodes[node_id as usize] {
+        AstNode::Const(c) => c,
+        AstNode::ViewAtom(idx) => view_vals[idx as usize],
+        AstNode::EqZc { start, len } => {
+            let s = start as usize;
             let mut acc = Fp3::ONE;
-            for &v in vars {
-                acc = acc.mul(eq1(r_zc[v], r[v]));
+            for &v in &arena.vars[s..s + (len as usize)] {
+                let vi = v as usize;
+                acc = acc.mul(eq1(r_zc[vi], r[vi]));
             }
             acc
         }
-        AstNode::SelLt { vars, limit, fixed } => {
-            let z: Vec<Fp3> = vars.iter().map(|&v| r[v]).collect();
-            ind_fixed(fixed, r).mul(mle_lt(&z, *limit))
-        }
-        AstNode::IndexP { vars, scale, fixed } => {
-            let mut sum = Fp3::ZERO;
-            for (k, &v) in vars.iter().enumerate() {
-                sum = sum.add(r[v].scale(Fp::new(1u64 << k)));
+        AstNode::SelLt {
+            vars_start,
+            vars_len,
+            limit,
+            fix_start,
+            fix_len,
+        } => {
+            let vs = vars_start as usize;
+            let vl = vars_len as usize;
+            let mut z = [Fp3::ZERO; 64];
+            for (k, &v) in arena.vars[vs..vs + vl].iter().enumerate() {
+                z[k] = r[v as usize];
             }
-            ind_fixed(fixed, r).mul(scale.mul(sum))
+            let fs = fix_start as usize;
+            let fl = fix_len as usize;
+            ind_fixed_u8(&arena.fixed[fs..fs + fl], r).mul(mle_lt(&z[..vl], limit))
         }
-        AstNode::Add(a, b) => {
-            eval_ast(a, r, r_zc, view_vals).add(eval_ast(b, r, r_zc, view_vals))
+        AstNode::IndexP {
+            vars_start,
+            vars_len,
+            scale,
+            fix_start,
+            fix_len,
+        } => {
+            let vs = vars_start as usize;
+            let vl = vars_len as usize;
+            let mut sum = Fp3::ZERO;
+            for (k, &v) in arena.vars[vs..vs + vl].iter().enumerate() {
+                sum = sum.add(r[v as usize].scale(Fp::new(1u64 << k)));
+            }
+            let fs = fix_start as usize;
+            let fl = fix_len as usize;
+            ind_fixed_u8(&arena.fixed[fs..fs + fl], r).mul(scale.mul(sum))
         }
-        AstNode::Sub(a, b) => {
-            eval_ast(a, r, r_zc, view_vals).sub(eval_ast(b, r, r_zc, view_vals))
+        AstNode::Add(a, b) => eval_ast(arena, a, r, r_zc, view_vals, challenges, pub_inputs)
+            .add(eval_ast(arena, b, r, r_zc, view_vals, challenges, pub_inputs)),
+        AstNode::Sub(a, b) => eval_ast(arena, a, r, r_zc, view_vals, challenges, pub_inputs)
+            .sub(eval_ast(arena, b, r, r_zc, view_vals, challenges, pub_inputs)),
+        AstNode::Mul(a, b) => eval_ast(arena, a, r, r_zc, view_vals, challenges, pub_inputs)
+            .mul(eval_ast(arena, b, r, r_zc, view_vals, challenges, pub_inputs)),
+        AstNode::Scale(s, a) => s.mul(eval_ast(arena, a, r, r_zc, view_vals, challenges, pub_inputs)),
+        AstNode::Challenge { phase, idx } => challenges[phase as usize][idx as usize],
+        AstNode::Public(idx) => Fp3::from_fp(pub_inputs.vals[idx as usize]),
+        AstNode::PublicHorner {
+            seq_idx,
+            phase,
+            ch_idx,
+        } => {
+            let ch = challenges[phase as usize][ch_idx as usize];
+            let mut acc = Fp3::ZERO;
+            for &tok in &pub_inputs.seqs[seq_idx as usize] {
+                acc = acc.mul(ch).add(Fp3::from_fp(tok));
+            }
+            acc
         }
-        AstNode::Mul(a, b) => {
-            eval_ast(a, r, r_zc, view_vals).mul(eval_ast(b, r, r_zc, view_vals))
-        }
-        AstNode::Scale(s, a) => s.mul(eval_ast(a, r, r_zc, view_vals)),
     }
 }
 
@@ -757,10 +1011,20 @@ pub fn body_used(desc: &CircuitDesc) -> Result<usize, RejectCode> {
     Ok(n)
 }
 
-/// Normative standalone verifier for `FPN2` Relation 2 (`LLM_INFERENCE_V2`).
+/// Normative standalone verifier for `FPN2` Relation 2 (`LLM_INFERENCE_V2`) without public inputs.
 pub fn verify_relation2(
     raw: &[u8],
     raw_desc: &[u8],
+    policy: &Policy,
+) -> Result<Relation2Claim, RejectCode> {
+    verify_relation2_with_public(raw, raw_desc, &[], policy)
+}
+
+/// Normative standalone verifier for `FPN2` Relation 2 (`LLM_INFERENCE_V2`) with canonical `FPN2PUB\0` public inputs.
+pub fn verify_relation2_with_public(
+    raw: &[u8],
+    raw_desc: &[u8],
+    raw_pub: &[u8],
     policy: &Policy,
 ) -> Result<Relation2Claim, RejectCode> {
     if raw.len() < HEADER_LEN {
@@ -809,8 +1073,13 @@ pub fn verify_relation2(
 
     let desc = decode_circuit_desc(raw_desc)?;
 
-    // Enforce minimum query floor under `STANDARD` security tier (Finding #2)
-    if prof.security_tier == SecurityTier::Standard && desc.queries < MIN_STANDARD_QUERIES {
+    // Enforce minimum query floor under `STANDARD` security tier (v1: 72, v2 unique-decoding: 128)
+    let min_q = if desc.version >= DESC_VERSION_V2 {
+        MIN_STANDARD_QUERIES_V2
+    } else {
+        MIN_STANDARD_QUERIES
+    };
+    if prof.security_tier == SecurityTier::Standard && desc.queries < min_q {
         return Err(RejectCode::ReducedSecurity);
     }
 
@@ -839,12 +1108,40 @@ pub fn verify_relation2(
         group_roots.push(r);
     }
 
+    let pub_inputs = if desc.n_public_vals > 0 || desc.n_public_seqs > 0 {
+        let pi = decode_public_inputs(raw_pub)?;
+        if pi.vals.len() != desc.n_public_vals || pi.seqs.len() != desc.n_public_seqs {
+            return Err(RejectCode::StmtPinned);
+        }
+        pi
+    } else {
+        if !raw_pub.is_empty() {
+            return Err(RejectCode::StmtPinned);
+        }
+        PublicInputs::default()
+    };
+
     let mut tr = Fpn2Transcript::new(LABEL_V2);
     tr.absorb_bytes(&raw[..HEADER_LEN]);
     tr.absorb_bytes(&circuit_root);
     tr.absorb_bytes(&stmt_digest);
-    for r in &group_roots {
-        tr.absorb_bytes(r);
+    if desc.n_public_vals > 0 || desc.n_public_seqs > 0 {
+        tr.absorb_bytes(raw_pub);
+    }
+
+    // Multi-phase commitment absorption and declarative Fiat–Shamir challenge squeezing
+    let mut phase_challenges: Vec<Vec<Fp3>> = Vec::with_capacity(desc.phases.len());
+    let mut g_off = 0usize;
+    for ph in &desc.phases {
+        for r in &group_roots[g_off..g_off + ph.n_groups] {
+            tr.absorb_bytes(r);
+        }
+        g_off += ph.n_groups;
+        let mut ch = Vec::with_capacity(ph.n_challenges);
+        for _ in 0..ph.n_challenges {
+            ch.push(tr.squeeze_fp3());
+        }
+        phase_challenges.push(ch);
     }
 
     let mut claims: Vec<Vec<GroupClaim>> = (0..g_cnt).map(|_| Vec::new()).collect();
@@ -887,16 +1184,16 @@ pub fn verify_relation2(
 
                 let mut fp_eval = Fp3::from_u64(blk.tid);
                 let mut bp = beta_lu;
-                for ce in &blk.col_exprs {
-                    let cv = eval_ast(ce, r_loc, &[], &view_vals);
+                for &ce in &blk.col_exprs {
+                    let cv = eval_ast(&b.arena, ce, r_loc, &[], &view_vals, &phase_challenges, &pub_inputs);
                     fp_eval = fp_eval.add(bp.mul(cv));
                     bp = bp.mul(beta_lu);
                 }
                 let den_blk = gamma_lu.sub(fp_eval);
                 acc_den = acc_den.add(ind_blk.mul(den_blk));
 
-                let n_blk = match &blk.num_expr {
-                    Some(ne) => eval_ast(ne, r_loc, &[], &view_vals),
+                let n_blk = match blk.num_expr {
+                    Some(ne) => eval_ast(&b.arena, ne, r_loc, &[], &view_vals, &phase_challenges, &pub_inputs),
                     None => Fp3::ONE,
                 };
                 acc_num = acc_num.add(ind_blk.mul(n_blk));
@@ -1048,8 +1345,8 @@ pub fn verify_relation2(
         tr.absorb_bytes(&body[c_start..cur.off]);
 
         let mut lhs = rho.mul(gval);
-        for (ast, &lam) in sc.constraints.iter().zip(lambdas.iter()) {
-            lhs = lhs.add(lam.mul(eval_ast(ast, &r, &r_zc, &view_vals)));
+        for (&ast_id, &lam) in sc.constraints.iter().zip(lambdas.iter()) {
+            lhs = lhs.add(lam.mul(eval_ast(&sc.arena, ast_id, &r, &r_zc, &view_vals, &phase_challenges, &pub_inputs)));
         }
         if lhs != cl {
             return Err(RejectCode::Sumcheck);

@@ -2,808 +2,692 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FlashProve-Next — Verifiable Inference for Production LLM APIs</title>
-  <meta name="description" content="Publicly verifiable zero-knowledge proofs for native-FP LLM APIs (vLLM, CUDA Graphs): folded ZK-Basefold + FracLogUp-GKR prover, zero-dependency Rust verifier, and 28 Lean 4 modules." />
-  <meta property="og:title" content="FlashProve-Next — Verifiable Inference for Production LLM APIs" />
-  <meta property="og:description" content="Verify native-FP LLM API responses on an ordinary CPU without integer surrogates: fixed 8 MiB folded proofs, ~10 ms Rust FPN2 verifier, 28 Lean 4 modules (696 declarations), and RTX 6000D receipts." />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>FlashProve-Next</title>
+  <meta name="description" content="Verifiable inference for production LLM APIs: vLLM keeps serving native floating point, and anyone can check the proof on a CPU or in the browser, without the weights. Try the WebAssembly verifier on a real FPN2 proof." />
+  <meta property="og:title" content="FlashProve-Next: verifiable inference for production LLM APIs" />
+  <meta property="og:description" content="Commit to every tensor once, prove the units a client's challenge selects, verify on a CPU without weights. Run the WebAssembly verifier in this page." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://s-jol.github.io/FlashProve-Next/" />
   <style>
     :root {
-      --bg: #f8fafc;
+      --paper: #f7f6f2;
       --surface: #ffffff;
-      --surface-alt: #f1f5f9;
-      --ink: #0f172a;
-      --muted: #475569;
-      --border: #e2e8f0;
-      --accent: #0f766e;
-      --accent-soft: #ccfbf1;
-      --cobalt: #1d4ed8;
-      --cobalt-soft: #dbeafe;
-      --amber: #b45309;
-      --amber-soft: #fef3c7;
-      --rose: #be123c;
-      --rose-soft: #ffe4e6;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+      --sunken: #efede6;
+      --ink: #1a1a18;
+      --ink-2: #4a4944;
+      --ink-3: #77756d;
+      --rule: #dedbd2;
+      --accent: #9a4a26;
+      --ok: #1f6b45;
+      --ok-bg: #e5f1e9;
+      --bad: #a3261f;
+      --bad-bg: #f8e6e3;
+      --warn-bg: #f6efdc;
+      --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Noto Serif", serif;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Noto Sans", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --paper: #161614; --surface: #1e1e1b; --sunken: #262622; --ink: #ecebe6; --ink-2: #bcbab2; --ink-3: #8f8d85;
+        --rule: #34332e; --accent: #e08a5c; --ok: #6fcf97; --ok-bg: #18301f; --bad: #f08a80; --bad-bg: #3a1c19;
+        --warn-bg: #302a19; color-scheme: dark;
+      }
+    }
+    :root[data-theme="dark"] {
+      --paper: #161614; --surface: #1e1e1b; --sunken: #262622; --ink: #ecebe6; --ink-2: #bcbab2; --ink-3: #8f8d85;
+      --rule: #34332e; --accent: #e08a5c; --ok: #6fcf97; --ok-bg: #18301f; --bad: #f08a80; --bad-bg: #3a1c19;
+      --warn-bg: #302a19; color-scheme: dark;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
     body {
-      margin: 0;
-      font-family: var(--sans);
-      color: var(--ink);
-      background: var(--bg);
-      line-height: 1.68;
+      margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 var(--sans);
       -webkit-font-smoothing: antialiased;
     }
-    a { color: var(--cobalt); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    code {
-      font-family: var(--mono);
-      font-size: 0.88em;
-      background: var(--surface-alt);
-      padding: 0.14em 0.42em;
-      border-radius: 5px;
-      border: 1px solid var(--border);
-    }
-    .container {
-      max-width: 1100px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-    header {
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      background: rgba(248, 250, 252, 0.92);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--border);
-    }
-    .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 14px 0;
-      flex-wrap: wrap;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.08rem;
-      color: var(--ink);
-    }
-    .brand-tag {
-      font-size: 0.72rem;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid #99f6e4;
-      letter-spacing: 0.02em;
-    }
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      font-size: 0.92rem;
-      flex-wrap: wrap;
-    }
-    .nav-links a { color: var(--muted); font-weight: 500; }
-    .nav-links a:hover { color: var(--ink); }
-    .lang-toggle {
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: var(--surface);
-      padding: 2px;
-      gap: 2px;
-    }
-    .lang-toggle button {
-      border: 0;
-      background: transparent;
-      color: var(--muted);
-      font-size: 0.82rem;
-      font-weight: 600;
-      padding: 5px 12px;
-      border-radius: 999px;
-      cursor: pointer;
-      font-family: var(--sans);
-    }
-    .lang-toggle button.active {
-      background: var(--ink);
-      color: #fff;
-    }
-    .hero {
-      padding: 56px 0 36px;
-      border-bottom: 1px solid var(--border);
-      background: radial-gradient(circle at 18% 0%, #e0f2fe 0%, transparent 45%),
-                  radial-gradient(circle at 86% 12%, #ccfbf1 0%, transparent 40%);
-    }
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.84rem;
-      font-weight: 600;
-      color: var(--accent);
-      background: var(--surface);
-      border: 1px solid #99f6e4;
-      padding: 5px 12px;
-      border-radius: 999px;
-      margin-bottom: 16px;
-    }
-    h1 {
-      font-size: clamp(1.9rem, 4vw, 2.75rem);
-      line-height: 1.18;
-      margin: 0 0 14px;
-      letter-spacing: -0.02em;
-    }
-    .subtitle {
-      font-size: 1.1rem;
-      color: var(--muted);
-      max-width: 840px;
-      margin: 0 0 24px;
-    }
-    .notice-banner {
-      background: #f0fdf4;
-      border: 1px solid #bbf7d0;
-      color: #14532d;
-      border-radius: 12px;
-      padding: 14px 18px;
-      font-size: 0.94rem;
-      margin-bottom: 24px;
-    }
-    .cta-row {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 28px;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 18px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.93rem;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--ink);
-      transition: transform 0.12s ease, box-shadow 0.12s ease;
-    }
-    .btn:hover {
-      text-decoration: none;
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
-    }
-    .btn.primary {
-      background: var(--ink);
-      color: #fff;
-      border-color: var(--ink);
-    }
-    .metrics-strip {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 14px;
-    }
-    .metric-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px 18px;
-    }
-    .metric-val {
-      font-size: 1.42rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--ink);
-    }
-    .metric-label {
-      font-size: 0.84rem;
-      color: var(--muted);
-      margin-top: 4px;
-    }
-    section {
-      padding: 44px 0;
-      border-bottom: 1px solid var(--border);
-    }
-    h2 {
-      font-size: 1.55rem;
-      margin: 0 0 8px;
-      letter-spacing: -0.015em;
-    }
-    .section-lead {
-      color: var(--muted);
-      margin: 0 0 24px;
-      max-width: 840px;
-    }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 18px;
-    }
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 18px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px 22px;
-    }
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 1.08rem;
-    }
-    .card p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 0.94rem;
-    }
-    .pill {
-      display: inline-block;
-      font-size: 0.74rem;
-      font-weight: 700;
-      padding: 2px 9px;
-      border-radius: 999px;
-      margin-bottom: 10px;
-      letter-spacing: 0.02em;
-    }
-    .pill.done { background: var(--accent-soft); color: var(--accent); }
-    .pill.wip { background: var(--cobalt-soft); color: var(--cobalt); }
-    .pill.plan { background: var(--surface-alt); color: var(--muted); }
-    .pill.warn { background: var(--rose-soft); color: var(--rose); }
-    .terminal-card {
-      background: #0f172a;
-      color: #e2e8f0;
-      border-radius: 14px;
-      padding: 20px 24px;
-      font-family: var(--mono);
-      font-size: 0.85rem;
-      line-height: 1.62;
-      overflow-x: auto;
-      border: 1px solid #1e293b;
-    }
-    .terminal-card .t-dim { color: #94a3b8; }
-    .terminal-card .t-ok { color: #34d399; font-weight: 700; }
-    .terminal-card .t-bad { color: #fb7185; font-weight: 700; }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
-      font-size: 0.91rem;
-    }
-    th, td {
-      padding: 12px 14px;
-      text-align: left;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th {
-      background: var(--surface-alt);
-      font-weight: 600;
-      color: var(--ink);
-    }
-    tr:last-child td { border-bottom: 0; }
-    .diagram-box {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px;
-      overflow-x: auto;
-    }
-    .quote-box {
-      background: var(--surface);
-      border-left: 4px solid var(--accent);
-      border-top: 1px solid var(--border);
-      border-right: 1px solid var(--border);
-      border-bottom: 1px solid var(--border);
-      border-radius: 0 12px 12px 0;
-      padding: 16px 20px;
-      margin: 20px 0 0;
-      font-size: 0.96rem;
-    }
-    footer {
-      padding: 32px 0 48px;
-      color: var(--muted);
-      font-size: 0.88rem;
-    }
-    [data-lang="zh"] .en { display: none !important; }
-    [data-lang="en"] .zh { display: none !important; }
+    a { color: var(--accent); text-underline-offset: 2px; }
+    code, .mono { font-family: var(--mono); font-size: 0.86em; }
+    code { background: var(--sunken); padding: 0.08em 0.36em; border-radius: 4px; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding-inline: max(20px, env(safe-area-inset-left)); }
+    header.top { border-bottom: 1px solid var(--rule); }
+    .nav { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: baseline; padding-block: 16px; }
+    .brand { font-family: var(--serif); font-size: 1.15rem; font-weight: 600; color: var(--ink); text-decoration: none; margin-right: auto; }
+    .nav a.l { color: var(--ink-2); text-decoration: none; font-size: 0.92rem; }
+    .nav a.l:hover { color: var(--ink); }
+
+    h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; line-height: 1.2; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); margin: 0 0 18px; max-width: 21ch; }
+    h2 { font-size: 1.7rem; margin: 0 0 10px; }
+    h3 { font-size: 1.12rem; margin: 0 0 6px; }
+    .lede { font-size: 1.15rem; color: var(--ink-2); max-width: 62ch; margin: 0 0 30px; }
+    .hero { padding-block: 56px 40px; border-bottom: 1px solid var(--rule); }
+    .kicker { font: 600 0.78rem/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 18px; }
+
+    .cpv { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0; border-top: 2px solid var(--ink); }
+    .cpv > div { padding: 16px 20px 6px 0; }
+    .cpv > div + div { padding-left: 20px; border-left: 1px solid var(--rule); }
+    @media (max-width: 860px) { .cpv > div + div { border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); } }
+    .cpv b { display: block; font-family: var(--serif); font-size: 1.25rem; margin-bottom: 4px; }
+    .cpv p { margin: 0 0 10px; color: var(--ink-2); font-size: 0.96rem; }
+
+    section { padding-block: 52px; border-bottom: 1px solid var(--rule); }
+    .sub { color: var(--ink-2); max-width: 70ch; margin: 0 0 26px; }
+    .small { font-size: 0.86rem; color: var(--ink-3); }
+
+    .props { list-style: none; padding: 0; margin: 30px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px 36px; }
+    .props li { padding-left: 18px; position: relative; color: var(--ink-2); font-size: 0.95rem; }
+    .props li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 7px; height: 7px; background: var(--accent); border-radius: 1px; }
+    .props li b { color: var(--ink); font-weight: 600; }
+
+    /* verifier */
+    .vgrid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+    @media (max-width: 880px) { .vgrid { grid-template-columns: minmax(0, 1fr); } }
+    .panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 20px; }
+    .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 16px; font-size: 0.9rem; margin: 0; }
+    .kv dt { color: var(--ink-3); }
+    .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    .hex { font-family: var(--mono); font-size: 0.8rem; word-break: break-all; }
+    .tag { display: inline-block; font: 600 0.72rem/1.5 var(--sans); padding: 0 7px; border-radius: 99px; margin-left: 6px; vertical-align: 1px; }
+    .tag.ok { color: var(--ok); background: var(--ok-bg); }
+    .tag.bad { color: var(--bad); background: var(--bad-bg); }
+    .toks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+    .tok { font: 0.84rem/1 var(--mono); min-width: 2.6em; padding: 7px 6px; border-radius: 6px; border: 1px solid var(--rule); background: var(--sunken); color: var(--ink); cursor: pointer; }
+    .tok:hover { border-color: var(--ink-3); }
+    .tok.edited { border-color: var(--bad); color: var(--bad); background: var(--bad-bg); }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    button { font: 600 0.9rem/1 var(--sans); }
+    .b { padding: 11px 15px; border-radius: 8px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }
+    .b:hover:not(:disabled) { border-color: var(--ink-3); }
+    .b.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+    .b:disabled { opacity: 0.45; cursor: default; }
+    .b .k { display: block; font-weight: 400; font-size: 0.76rem; color: var(--ink-3); margin-top: 4px; }
+    .b.primary .k { color: inherit; opacity: 0.7; }
+    .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
+    .result { border-radius: 10px; padding: 18px 20px; background: var(--sunken); min-height: 132px; }
+    .result.ok { background: var(--ok-bg); }
+    .result.bad { background: var(--bad-bg); }
+    .verdict { font: 700 1.5rem/1.2 var(--mono); letter-spacing: -0.01em; overflow-wrap: anywhere; }
+    .result.ok .verdict { color: var(--ok); }
+    .result.bad .verdict { color: var(--bad); }
+    .timing { font: 600 1.05rem/1.4 var(--mono); margin-top: 6px; }
+    .detail { font-size: 0.86rem; color: var(--ink-2); margin-top: 8px; }
+    .detail .hex { font-size: 0.78rem; }
+
+    .layout { list-style: none; padding: 0; margin: 16px 0 0; font-size: 0.84rem; border-top: 1px solid var(--rule); }
+    .layout li { display: grid; grid-template-columns: minmax(7.5em, 11.5em) minmax(0, 1fr); gap: 10px; padding: 6px 4px; border-bottom: 1px solid var(--rule); transition: background 0.15s; }
+    .layout li .r { font-family: var(--mono); font-size: 0.78rem; color: var(--ink-3); }
+    .layout li.hit { background: var(--bad-bg); }
+    .bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; margin-top: 14px; background: var(--sunken); }
+    .bar .body { background: var(--ink-2); }
+    .bar .pad { background: var(--rule); flex: 1; }
+
+    .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    th { font-weight: 600; color: var(--ink-3); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    td.n { font-family: var(--mono); font-size: 0.84rem; white-space: nowrap; }
+    #log td { font-size: 0.84rem; }
+    .okc { color: var(--ok); font-weight: 600; }
+    .badc { color: var(--bad); font-weight: 600; }
+
+    .drop { border: 1.5px dashed var(--rule); border-radius: 10px; padding: 18px; text-align: center; color: var(--ink-2); font-size: 0.92rem; transition: border-color 0.15s, background 0.15s; }
+    .drop.over { border-color: var(--accent); background: var(--sunken); }
+    .own { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 20px; margin-top: 16px; }
+    .own label { display: block; font-size: 0.84rem; color: var(--ink-3); margin-bottom: 4px; }
+    .own input[type="text"] { width: 100%; font: 0.8rem/1.4 var(--mono); padding: 9px 10px; border-radius: 7px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); }
+    .own input[type="file"] { font-size: 0.84rem; max-width: 100%; color: var(--ink-2); }
+    .note { background: var(--warn-bg); border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; color: var(--ink-2); margin-top: 16px; }
+    pre { background: var(--sunken); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font: 0.82rem/1.55 var(--mono); margin: 12px 0 0; }
+
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; }
+    .cols ul { margin: 6px 0 0; padding-left: 1.1em; color: var(--ink-2); font-size: 0.95rem; }
+    .cols li { margin-bottom: 6px; }
+    figure { margin: 26px 0 0; }
+    figure .fig { background: #fff; border-radius: 10px; border: 1px solid var(--rule); padding: 14px; }
+    figure img { display: block; width: 100%; height: auto; max-width: 760px; margin: 0 auto; }
+    figcaption { font-size: 0.85rem; color: var(--ink-3); margin-top: 8px; }
+    .steps { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px 26px; }
+    .steps li { counter-increment: s; color: var(--ink-2); font-size: 0.94rem; }
+    .steps li::before { content: counter(s); display: block; font: 600 0.8rem/1 var(--mono); color: var(--accent); margin-bottom: 6px; }
+    .steps b { color: var(--ink); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0; border-top: 1px solid var(--rule); }
+    .stats > div { padding: 14px 16px 14px 0; border-bottom: 1px solid var(--rule); }
+    .stats .v { font: 600 1.35rem/1.25 var(--serif); }
+    .stats .c { font-size: 0.84rem; color: var(--ink-3); }
+    .notice { font-size: 0.86rem; color: var(--ink-3); margin: -8px 0 18px; }
+    footer { padding-block: 34px 48px; font-size: 0.88rem; color: var(--ink-3); }
+    footer a { color: var(--ink-2); }
+    [hidden] { display: none !important; }
   </style>
 </head>
-<body data-lang="en">
-  <header>
-    <div class="container nav">
-      <div class="brand">
-        <span>FlashProve-Next</span>
-        <span class="brand-tag en">v1.0.0</span>
-        <span class="brand-tag zh">v1.0.0</span>
+<body>
+<header class="top">
+  <nav class="wrap nav" aria-label="Main">
+    <a class="brand" href="#">FlashProve-Next</a>
+    <a class="l" href="#verify">Verifier</a>
+    <a class="l" href="#how">How it works</a>
+    <a class="l" href="#proved">What is proved</a>
+    <a class="l" href="#cost">Cost</a>
+    <a class="l" href="#lean">Lean 4</a>
+    <a class="l" href="specs.html">Specs</a>
+    <a class="l" href="paper/FlashProve-Next.pdf">Paper</a>
+    <a class="l" href="https://github.com/s-JoL/FlashProve-Next">GitHub</a>
+  </nav>
+</header>
+
+<main>
+<div class="hero">
+  <div class="wrap">
+    <div class="kicker">Version 2.0.0 · Research system · Apache 2.0</div>
+    <p class="notice">Independent personal research project; not affiliated with or endorsed by Anthropic. FlashProve is © Anthropic PBC.</p>
+    <h1>Verifiable inference for production LLM APIs</h1>
+    <p class="lede">vLLM keeps serving native floating-point and block-quantized weights (<code>bf16</code>,
+      <code>fp8</code>, <code>mxfp4</code>). Afterwards, the provider proves that the reply's execution agrees with
+      a public commitment to the weights, and anyone can check that proof on a CPU or in this tab, without the weights.</p>
+
+    <div class="cpv">
+      <div><b>Commit</b><p>The provider publishes <code>model_id</code>: a salted Merkle root over every tensor of the
+        checkpoint (4.02&nbsp;B to 30.53&nbsp;B reconciled scalars across dense and MoE models). Computed once per release.</p></div>
+      <div><b>Prove</b><p>In <code>post_commit</code> mode, each reply carries a 595-byte receipt. The client sends a random challenge, and a background
+        GPU process proves the selected units in one fixed 8&nbsp;MiB proof under one unified <code>circuit_root</code>.</p></div>
+      <div><b>Verify</b><p>A CPU checks the proof against pins the client holds: 359–366&nbsp;ms in Rust,
+        527–597&nbsp;ms as WebAssembly (in wasmtime), on the three unified-circuit proofs (dense and MoE, development
+        draw budget 8&nbsp;+&nbsp;8&nbsp;+&nbsp;8). No GPU, no weights.</p></div>
+    </div>
+
+    <ul class="props">
+      <li><b>Weights and native compute kernels are not replaced.</b> vLLM runs its native <code>bf16</code>,
+        <code>fp8</code>, and <code>mxfp4</code> kernels with full CUDA graphs, FlashAttention, prefix caching, and
+        continuous batching. Graph-replayed capture ops are registered alongside those kernels and add no GPU
+        synchronization; they do cost throughput: live HTTP serving keeps 50.3&nbsp;% of <code>Qwen3-4B</code>
+        baseline throughput.</li>
+      <li><b>One unified circuit across architectures.</b> <code>Qwen3-4B</code> (dense <code>bf16</code>),
+        <code>gpt-oss-20b</code> (<code>mxfp4</code> MoE, 32 experts), and <code>Qwen3-30B-A3B-FP8</code>
+        (<code>fp8</code> MoE, 128 experts) share one static <code>circuit_root</code> and fixed 8&nbsp;MiB container.</li>
+      <li><b>Private parts stay masked.</b> Weights, architecture, hidden system prompt, and hidden reasoning are
+        masked. A machine-checked simulator for the concrete prover transcript does not exist yet.</li>
+      <li><b>Checked without weights.</b> The verifier needs the proof, a public circuit descriptor, and two 32-byte
+        pins. The same Rust code runs natively and, compiled to WebAssembly, right here in this page.</li>
+    </ul>
+  </div>
+</div>
+
+<section id="verify">
+  <div class="wrap">
+    <h2>Run the verifier in this tab</h2>
+    <p class="sub">This page loads the WebAssembly build of the Rust verifier and one real <code>FPN2</code> proof:
+      profile <code>fpn2-llm-std-v1</code>, <code>Q&nbsp;=&nbsp;128</code> queries, a fixed 8,388,608-byte
+      container. The proven circuit is a small demonstration relation, not a language model. The container format,
+      descriptor decoder and verifier code are the ones used for Qwen3 proofs.</p>
+
+    <div class="vgrid">
+      <div class="panel">
+        <dl class="kv" id="bundle">
+          <dt>Verifier</dt><dd id="b-wasm">loading…</dd>
+          <dt>Proof</dt><dd id="b-proof">loading…</dd>
+          <dt>Descriptor</dt><dd id="b-desc">loading…</dd>
+          <dt>circuit_root</dt><dd><span class="hex" id="b-root">…</span> <span id="b-root-tag"></span></dd>
+          <dt>stmt_digest</dt><dd><span class="hex" id="b-stmt">…</span> <span id="b-stmt-tag"></span></dd>
+        </dl>
+        <div style="margin-top:14px">
+          <div class="small">Your copy of the 12 reply tokens (from <code>pub.bin</code>). Click a token to change
+            it; the statement digest is recomputed from your copy. <button class="linkbtn" id="tok-reset" hidden>Reset</button></div>
+          <div class="toks" id="toks"></div>
+        </div>
+        <div class="btns">
+          <button class="b primary" id="btn-honest" disabled>Verify honest proof<span class="k">your tokens, your pins</span></button>
+          <button class="b" data-tamper="root" disabled>Tamper 1 byte: root<span class="k">commitment root</span></button>
+          <button class="b" data-tamper="sumcheck" disabled>Tamper 1 byte: sumcheck<span class="k">sumcheck message</span></button>
+          <button class="b" data-tamper="padding" disabled>Tamper 1 byte: padding<span class="k">last zero byte</span></button>
+        </div>
       </div>
-      <nav class="nav-links">
-        <a href="#demo"><span class="en">CPU Demo</span><span class="zh">CPU 验证演示</span></a>
-        <a href="#evolution"><span class="en">Comparison</span><span class="zh">对比分析</span></a>
-        <a href="#architecture"><span class="en">How It Works</span><span class="zh">三步工作流</span></a>
-        <a href="#formal"><span class="en">Lean 4</span><span class="zh">形式化验证</span></a>
-        <a href="#benchmarks"><span class="en">Measurements</span><span class="zh">实测数据</span></a>
-        <a href="specs.html"><span class="en">Specs (01–11)</span><span class="zh">规范全文 (01–11)</span></a>
-      </nav>
-      <div class="lang-toggle" role="group" aria-label="Language switch">
-        <button id="btn-en" class="active" onclick="setLang('en')">EN</button>
-        <button id="btn-zh" onclick="setLang('zh')">中文</button>
+
+      <div>
+        <div class="result" id="result" aria-live="polite">
+          <div class="verdict" id="r-verdict">—</div>
+          <div class="timing" id="r-time"></div>
+          <div class="detail" id="r-detail">Press a button. Each run copies the container into WebAssembly memory
+            and calls the verifier once.</div>
+        </div>
+        <div class="bar" aria-hidden="true"><div class="body" id="bar-body" style="width:8%"></div><div class="pad"></div></div>
+        <ul class="layout" id="layout">
+          <li data-r="header"><span>Header</span><span class="r">0 – 127 · magic, profile, pins</span></li>
+          <li data-r="copies"><span>Pin copies</span><span class="r">128 – 191 · absorbed into Fiat–Shamir</span></li>
+          <li data-r="root"><span>Commitment roots</span><span class="r">192 – 287 · one Merkle root per group</span></li>
+          <li data-r="sumcheck"><span>GKR, sumcheck, openings</span><span class="r" id="lay-body">288 – …</span></li>
+          <li data-r="padding"><span>Zero padding</span><span class="r" id="lay-pad">… – 8,388,607</span></li>
+        </ul>
       </div>
     </div>
-  </header>
 
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="eyebrow">
-          <span class="en">Trustless Zero-Knowledge Proofs · Unchanged Production Serving</span>
-          <span class="zh">不信服务商与硬件 · 不改现有线上推理引擎</span>
-        </div>
-        <h1>
-          <span class="en">FlashProve-Next: Verifiable Inference for Production LLM APIs</span>
-          <span class="zh">FlashProve-Next：面向生产级大模型 API 的可验证推理</span>
-        </h1>
-        <p class="subtitle">
-          <span class="en">By Liang Song · Verify that an API response came from the real model configuration in <code>model_id</code> without replacing native floating-point serving with an integer surrogate and without revealing weights or hidden prompts.</span>
-          <span class="zh">作者：宋亮（Liang Song） · 在不把线上原生浮点引擎改成整数替身、也不泄露权重与隐藏提示词的前提下，让任何客户端都能在普通 CPU 上验证大模型 API 回复出自官方承诺的真实配置。</span>
-        </p>
+    <div class="scroll" style="margin-top:22px">
+      <table id="log" hidden>
+        <thead><tr><th>#</th><th>Case</th><th>Change</th><th>Result</th><th>Verify time</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="small" style="margin-top:14px">Times are measured in this tab with <code>performance.now()</code>
+      around one call: copying the 8&nbsp;MiB container into WebAssembly memory plus verification, excluding
+      download and decompression. The first call also pays JIT warm-up. A full unified-circuit LLM proof has a
+      7.6&nbsp;MiB descriptor and verifies in 527–597&nbsp;ms in wasmtime on the three unified-circuit models
+      (485–631&nbsp;ms across all 24 honest proofs). A real <code>Qwen3-4B</code> proof ships in
+      <code>demo/real_llm_bundle/</code>; see below to check it from the command line.</p>
+    <p class="small" id="file-warning" hidden>This page was opened from a <code>file://</code> URL, where browsers
+      block <code>fetch()</code>. Serve the folder instead: <code>python3 -m http.server -d docs 8000</code>, then
+      open <code>http://localhost:8000</code>.</p>
 
-        <div class="notice-banner">
-          <span class="en"><strong>Release <code>v1.0.0</code>:</strong> Zero-Phase-2 folded ZK-Basefold + FracLogUp-GKR backend inside fixed <code>8 MiB</code> <code>FPNZK2</code> / <code>FPN2</code> containers (incl. unique-decoding <code>Q=128</code>), zero-dependency Rust verifier (<code>core/</code>, <code>~10 ms</code> on Apple M1) + detached Python reference, RTX 6000D receipts on unsliced <code>Qwen3-0.6B</code>, 36-layer <code>Qwen3-4B</code>, and live <code>vLLM 0.33</code> <code>Qwen3-30B-A3B-FP8</code>, plus <strong>28 Lean 4.29.1 modules (696 axiom-audited declarations, zero <code>sorry</code>)</strong>.</span>
-          <span class="zh"><strong>版本 <code>v1.0.0</code>：</strong>统一零 Phase-2 折叠 ZK-Basefold + FracLogUp-GKR 引擎与定长 <code>8 MiB</code> <code>FPNZK2</code> / <code>FPN2</code> 容器（含唯一译码 <code>Q=128</code> 实测）、零依赖 Rust 验证器（<code>core/</code>，M1 约 <code>10 ms</code>）与脱钩 Python 参考、RTX 6000D 上完整 <code>Qwen3-0.6B</code> / 36 层 <code>Qwen3-4B</code> / 真在线 <code>vLLM 0.33</code> <code>Qwen3-30B-A3B-FP8</code> 公开回执，以及 <strong>28 个 Lean 4.29.1 模块（696 条审计声明，零 <code>sorry</code>）</strong>。</span>
-        </div>
-
-        <div class="cta-row">
-          <a class="btn primary" href="paper/FlashProve-Next.pdf" target="_blank" rel="noopener">
-            <span class="en">Read Technical Report (PDF)</span>
-            <span class="zh">阅读英文技术论文（PDF）</span>
-          </a>
-          <a class="btn" href="#demo">
-            <span class="en">Verify Proofs on Laptop CPU</span>
-            <span class="zh">笔记本纯 CPU 验证演示</span>
-          </a>
-          <a class="btn" href="specs.html">
-            <span class="en">Specifications (01–11)</span>
-            <span class="zh">协议规范（01–11）</span>
-          </a>
-          <a class="btn" href="https://github.com/s-JoL/FlashProve-Next/blob/main/REVIEW.md" target="_blank" rel="noopener">
-            <span class="en">Reviewer Guide</span>
-            <span class="zh">审阅指南</span>
-          </a>
-        </div>
-
-        <div class="metrics-strip">
-          <div class="metric-card">
-            <div class="metric-val">10.1 ms Rust / 10.7 s Py</div>
-            <div class="metric-label">
-              <span class="en">Zero-dependency Rust verifies self-contained <code>8 MiB</code> <code>FPN2</code> (64-row demo, <code>10.1 ms</code>); Python verifies full 12-round <code>Qwen3-0.6B ExtSeed-153</code> <code>FPNZK2</code> (<code>10.73 s</code>)</span>
-              <span class="zh">零依赖 Rust 验证自包含 <code>8 MiB</code> <code>FPN2</code>（64 行示例 <code>10.1 ms</code>）；Python 验证完整 12 轮 <code>Qwen3-0.6B ExtSeed-153</code> <code>FPNZK2</code>（<code>10.73 s</code>）</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">28 / 696</div>
-            <div class="metric-label">
-              <span class="en">Lean 4.29.1 modules / declarations (zero <code>sorry</code>, zero <code>native_decide</code>, standard axioms only)</span>
-              <span class="zh">Lean 4.29.1 模块 / 定理声明（零 <code>sorry</code>、禁 <code>native_decide</code>，仅标准三条公理）</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">0 / 3.81M</div>
-            <div class="metric-label">
-              <span class="en">Honest false rejections across 5 dense &amp; MoE models (1.85M GEMM/MoE blocks + 1.96M non-GEMM rows)</span>
-              <span class="zh">5 真实稠密与 MoE 模型全算子诚实零误拒（185 万 GEMM/MoE 块 + 196 万非 GEMM 行）</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">14/14 + 33/33</div>
-            <div class="metric-label">
-              <span class="en">Honest &amp; negative checks passed (real 28-layer perturbed/int4 weights + white-box forgery suites)</span>
-              <span class="zh">作弊矩阵与白盒防伪造全过（含真实 28 层改权重 / int4 降级与白盒伪造套件）</span>
-            </div>
-          </div>
-        </div>
+    <h3 style="margin-top:40px">Check your own proof</h3>
+    <p class="sub" style="margin-bottom:0">Everything runs locally; no file leaves this tab. Drop a proof
+      (<code>.fpn2</code> or gzip), its circuit descriptor, and the public inputs if the circuit has any. A
+      <code>manifest.json</code> in the format of <a href="wasm/demo/manifest.json">this demo's</a> fills in the pins.</p>
+    <div class="panel" style="margin-top:16px">
+      <div class="drop" id="drop">Drop files here, or choose them below.</div>
+      <div class="own">
+        <div><label for="f-proof">Proof (<code>.fpn2</code> / <code>.fpn2.gz</code>)</label><input type="file" id="f-proof" /><div class="small" id="o-proof"></div></div>
+        <div><label for="f-desc">Circuit descriptor (<code>desc.bin</code>)</label><input type="file" id="f-desc" /><div class="small" id="o-desc"></div></div>
+        <div><label for="f-pub">Public inputs (<code>pub.bin</code>, optional)</label><input type="file" id="f-pub" /><div class="small" id="o-pub"></div></div>
+        <div><label for="f-man">Pins from <code>manifest.json</code> (optional)</label><input type="file" id="f-man" accept=".json,application/json" /></div>
+        <div><label for="i-root">circuit_root (64 hex)</label><input type="text" id="i-root" spellcheck="false" autocomplete="off" /></div>
+        <div><label for="i-stmt">stmt_digest (64 hex)</label><input type="text" id="i-stmt" spellcheck="false" autocomplete="off" /></div>
       </div>
-    </section>
+      <div class="btns"><button class="b primary" id="btn-own" disabled>Verify these files</button>
+        <label class="small" style="align-self:center"><input type="checkbox" id="i-reduced" /> accept <code>REDUCED</code>-tier profiles</label></div>
+      <div class="note">Take the pins from a source you trust: <code>circuit_root</code> from the published profile,
+        or compile the descriptor yourself; <code>stmt_digest</code> from your own copy of the request, reply and
+        challenge. The proof header repeats both values, so copying them from there checks nothing. Leaving a pin
+        empty makes the verifier fail closed.</div>
+    </div>
 
-    <section id="demo">
-      <div class="container">
-        <h2>
-          <span class="en">Two Laptop CPU Demos (No GPU, No Model Weights)</span>
-          <span class="zh">两套笔记本纯 CPU 演示（无需显卡，无需权重）</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">Start with the <code>~10 ms</code> zero-dependency Rust <code>FPN2</code> Relation-2 demo (exact <code>8 MiB</code> container, 64-row reference circuit), then verify bundled Stage-1 <code>Qwen3-0.6B</code> <code>vLLM 0.33</code> proofs (<code>qwen3-0.6b-demo</code>, <code>4 + 2</code> draws, <code>CUDA_VISIBLE_DEVICES=""</code>).</span>
-          <span class="zh">先用 <code>~10 ms</code> 零依赖 Rust <code>FPN2</code> 关系 2 演示（精确 <code>8 MiB</code> 容器，64 行参考电路）验证底层验证器，再核验随仓附带的 Stage 1 真实 <code>Qwen3-0.6B</code> <code>vLLM 0.33</code> 样本包（<code>qwen3-0.6b-demo</code>，<code>4 + 2</code> 抽查）。</span>
-        </p>
+    <h3 style="margin-top:40px">Reproduce outside the browser</h3>
+    <p class="sub" style="margin-bottom:0">The bundle in <a href="wasm/demo/manifest.json"><code>docs/wasm/demo/</code></a>
+      is checked by three verifiers, which must agree on every case above: native Rust <code>fpn-verify</code>, this
+      WebAssembly module (in Node), and the separate pure-Python reference.</p>
+<p class="sub" style="margin-bottom:0">To check a real language-model proof, run
+      <code>demo/verify_real_llm_bundle.py</code>. It verifies the honest 8&nbsp;MiB proof of one
+      <code>Qwen3-4B</code> request (4.02&nbsp;B <code>bf16</code> scalars, released unified circuit) with Rust,
+      Python, and this WebAssembly module, and checks that a one-byte tamper and a wrong pin are rejected. On an
+      Apple M1 laptop each verification takes about 0.2–0.4&nbsp;s in Rust and WebAssembly and about 2&nbsp;s in
+      Python.</p>
+<pre>pip install numpy
+cargo build --release --manifest-path core/Cargo.toml --bin fpn-verify
+python3 demo/verify_real_llm_bundle.py       # real Qwen3-4B proof: Rust, Python, WASM (Node 18+)
+rustup target add wasm32-unknown-unknown
+bash core/wasm/build_docs_wasm.sh            # build fpn_wasm.wasm, then Rust = Python = WASM cross-check
+node core/wasm/test_demo_bundle.mjs          # WebAssembly only: honest, 3 tampers, pin misuse
+python3 core/wasm/demo/gen_demo_bundle.py    # re-prove the demo bundle on a CPU (needs NumPy)</pre>
+  </div>
+</section>
 
-        <div class="terminal-card" style="margin-bottom:16px;">
-          <div><span class="t-dim"># Demo A: Zero-dependency Rust + detached Python FPN2 Relation-2 verifier (Apple M1 CPU)</span></div>
-          <div><span class="t-dim">$</span> pip install numpy &amp;&amp; cargo build --release --manifest-path core/Cargo.toml --bin fpn-verify</div>
-          <div><span class="t-dim">$</span> python demo/run_v1_relation2_demo.py</div>
-          <div class="t-dim">Container size: 8,388,608 B (exact 8 MiB, Q=72)</div>
-          <div>  [PASS] Honest proof (fpn2-llm-std-v1, Q=72) -&gt; <span class="t-ok">VERIFIED</span>   (Rust ~10 ms | Python ~110 ms)</div>
-          <div>  [PASS] 8 adversarial checks (pins / padding / length / gate &amp; range forgeries) -&gt; <span class="t-bad">REJECTED</span> (exact parity)</div>
-          <div>  [PASS] Re-proving randomization -&gt; 0 shared 64-byte private blocks</div>
-        </div>
+<section id="how">
+  <div class="wrap">
+    <h2>How it works</h2>
+    <p class="sub">Three parties: stock vLLM serving the model, a separate prover process, and a client that holds
+      no weights. The proof is a spot check chosen by the client after the provider has committed.</p>
+    <ol class="steps">
+      <li><b>Commit, once per release.</b> Every tensor is rounded per block to bounded integers with one
+        power-of-two scale and hashed into a salted Merkle tree. A private leaf fixes the hidden system prompt,
+        stop tokens and model shape. The root is <code>model_id</code>.</li>
+      <li><b>Serve.</b> While vLLM generates, small GPU kernels copy the values the proof needs to host memory.
+        Compiled graphs replay them without Python callbacks. The whole execution is committed into
+        <code>trace_root</code>; the receipt hash is <code>C_pre</code>.</li>
+      <li><b>Challenge.</b> The client draws 32 random bytes <code>c_ext</code>. The checked units are picked by
+        <code>H(C_pre ‖ c_ext)</code>, which the server could not know while it computed the reply.</li>
+      <li><b>Prove.</b> One fixed circuit binds the token chain to the request and reply, checks the embedding at
+        every position, and recomputes the drawn attention, MLP and output units against committed weight tiles,
+        within fixed integer bands.</li>
+      <li><b>Verify.</b> The client rebuilds the statement from its own tokens and challenge, then runs the Rust,
+        WebAssembly or Python verifier with its pinned <code>circuit_root</code> and <code>stmt_digest</code>.</li>
+    </ol>
+    <figure>
+      <div class="fig"><img src="figures/fig1_system_protocol.svg" alt="Protocol: commit the model, serve and commit the trace, client challenge, prove off the serving path, verify on a CPU" loading="lazy" /></div>
+      <figcaption>The protocol. The challenge arrives after <code>C_pre</code> is fixed.</figcaption>
+    </figure>
+  </div>
+</section>
 
-        <div class="terminal-card">
-          <div><span class="t-dim"># Demo B: Bundled Stage-1 Qwen3-0.6B vLLM 0.33 API proof bundles (CUDA_VISIBLE_DEVICES="")</span></div>
-          <div><span class="t-dim">$</span> pip install -e ".[tokenizers]" &amp;&amp; python -m flashprove_next.build_ext</div>
-          <div><span class="t-dim">$</span> python demo/run_demo.py</div>
-          <div class="t-dim">==============================================================================</div>
-          <div>FlashProve-Next — Standalone CPU Verification Demo (CUDA_VISIBLE_DEVICES="")</div>
-          <div class="t-dim">  Profile &amp; tier   : qwen3-0.6b-demo [demo_fast: M_C=4, M_G=2, T_pad=256]</div>
-          <div style="margin-top:8px;">[1/5] Honest Turn-0 Qwen3-0.6B reply (hidden system prompt + 95 hidden CoT tokens)</div>
-          <div>      Proof size    : 10.13 MiB  |  CPU verify: 4.79 s  -&gt;  <span class="t-ok">VERIFIED</span></div>
-          <div style="margin-top:6px;">[2/5] Honest Turn-1 multi-turn continuation (chaining verified anchor St_prev -&gt; St_new)</div>
-          <div>      Proof size    : 10.14 MiB  |  CPU verify: 4.68 s  -&gt;  <span class="t-ok">VERIFIED</span></div>
-          <div style="margin-top:6px;">[3/5] Honest Qwen3-0.6B structured output (strict JSON Schema byte-DFA mask bound over F_{p^3})</div>
-          <div>      Proof size    : 10.33 MiB  |  CPU verify: 5.07 s  -&gt;  <span class="t-ok">VERIFIED</span></div>
-          <div style="margin-top:6px;">[4/5] Dishonest provider serving int4-quantized Qwen3-0.6B under the committed bf16 model_id</div>
-          <div>      CPU verify    : 3.09 s  -&gt;  <span class="t-bad">REJECTED: sumcheck round mismatch (cube 2^12)</span></div>
-          <div style="margin-top:6px;">[5/5] Security-downgrade, replay, and tampering checks (no opt-in / token / nonce / St_prev / schema)</div>
-          <div>      All 5 checks  -&gt;  <span class="t-bad">REJECTED</span>  |  ALL DEMO VERIFICATIONS PASSED in 20.7 s</div>
-        </div>
+<section id="proved">
+  <div class="wrap">
+    <h2>What is proved, and what is not</h2>
+    <p class="sub">An accepted proof with your own pins says: the provider committed to an execution trace before
+      it saw your challenge, and at the units your challenge picked, that trace agrees with the committed weights,
+      within the circuit's bands, from your request tokens to the reply tokens you received.</p>
+    <div class="cols">
+      <div>
+        <h3>Checked in every proof</h3>
+        <ul>
+          <li>The public request and visible reply are the ones in the token chain (every token).</li>
+          <li>The first-layer input is the committed embedding of each token (every position).</li>
+          <li>Attention over the full prefix, the SwiGLU MLP, and the emitted token's logit against the output head
+            (8 draws each in the measured profiles).</li>
+          <li>Stop reason, multi-turn history against <code>St_prev</code>, and a strict JSON Schema automaton when
+            the request declares one.</li>
+        </ul>
       </div>
-    </section>
-
-    <section id="evolution">
-      <div class="container">
-        <h2>
-          <span class="en">How FlashProve-Next Differs from FlashProve</span>
-          <span class="zh">与 FlashProve 的设计对比</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">Anthropic's FlashProve demonstrated that zero-knowledge proofs can verify a closed-weight 400B MoE model without hardware enclaves. FlashProve proves exact full-layer execution of an integer surrogate, while FlashProve-Next makes different trade-offs targeted at native floating-point API serving.</span>
-          <span class="zh">Anthropic 的 FlashProve 证明了不靠硬件飞地（TEE）也能验证 400B 闭源模型。FlashProve 证明确定性整数替身模型的逐层精确执行，而 FlashProve-Next 面向原生浮点在线服务做出了不同的设计取舍。</span>
-        </p>
-
-        <table>
-          <thead>
-            <tr>
-              <th><span class="en">Dimension</span><span class="zh">对比维度</span></th>
-              <th>FlashProve (2026-11)</th>
-              <th>FlashProve-Next</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong><span class="en">Soundness guarantee</span><span class="zh">可靠性保证</span></strong></td>
-              <td><span class="en">Exact full-layer execution of the committed 4-bit integer model</span><span class="zh">已承诺 4-bit 整数替身模型的逐层精确执行</span></td>
-              <td><span class="en">Cost-weighted spot-check threshold (<code>σ = ρ = 0.5</code>): <code>NI-315</code> (<code>≤ 2^-40</code>, <code>Q ≤ 2^64</code>) or <code>ExtSeed-153</code> (<code>≤ 2^-20</code>, <code>Q_samp ≤ 2^30</code> with pre-recorded <code>C_pre</code>)</span><span class="zh">原生浮点成本加权抽查阈值（<code>σ = ρ = 0.5</code>）：非交互 <code>NI-315</code>（<code>≤ 2^-40, Q ≤ 2^64</code>）或外部种子 <code>ExtSeed-153</code>（<code>≤ 2^-20, Q_samp ≤ 2^30</code>）</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">What is committed</span><span class="zh">承诺对象</span></strong></td>
-              <td><span class="en">A 4-bit deterministic integer surrogate model; native floating-point serving diverges from its exact-match policy</span><span class="zh">4-bit 确定性整数替身模型；线上原生浮点推理会偏离其精确匹配策略</span></td>
-              <td><span class="en">The actual deployed checkpoint (<code>bf16</code>/<code>fp8</code>/<code>mxfp4</code>), operator rounding bounds, hidden prompts &amp; key</span><span class="zh">线上实际加载的真实权重（<code>bf16</code>/<code>fp8</code>/<code>mxfp4</code>）、算子舍入规则、隐藏提示词与采样密钥</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">How serving runs</span><span class="zh">线上推理方式</span></strong></td>
-              <td><span class="en">Greedy or fixed-seed integer execution across all layers</span><span class="zh">仅限贪心或固定种子确定性整数逐层执行</span></td>
-              <td><span class="en">Unchanged serving (native FP, random sampling, FlashAttention, CUDA Graph, continuous batching, prefix caching)</span><span class="zh">零侵入现有引擎（原生浮点、随机采样、FlashAttention、CUDA Graph、连续批处理、前缀缓存照常跑）</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">What stays secret</span><span class="zh">商业机密保护范围</span></strong></td>
-              <td><span class="en">Weights only; depth, width &amp; MoE layout are public; no hidden prompts, CoT, or multi-turn state</span><span class="zh">只藏权重；层数、宽度、MoE 结构公开；不支持隐藏提示词、隐藏思维链与多轮状态</span></td>
-              <td><span class="en">Weights, hidden prompts, hidden CoT, activations &amp; multi-turn state (<code>v1.0.0</code> dense profiles fix coarse geometry; cross-architecture hiding in <code>v2</code>)</span><span class="zh">权重、隐藏提示词、隐藏思维链、中间激活与多轮状态（<code>v1.0.0</code> 稠密档位按 profile 固定粗粒度几何，跨架构全隐藏归入 <code>v2</code>）</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">Commitment lifetime</span><span class="zh">承诺寿命</span></strong></td>
-              <td><span class="en">Wears out after 688,127 batches and must be re-committed under an unlinked ID</span><span class="zh">最多用 688,127 个批次就会耗尽作废，换新 ID 后无法公开关联</span></td>
-              <td><span class="en">Does not wear out with the number of proofs (static RS encoding + in-circuit hidden column openings; soundness over <code>Q ≤ 2^64</code> queries)</span><span class="zh">出证次数不会耗尽承诺（静态编码一次 + 电路内秘密打开列；可靠性覆盖 <code>Q ≤ 2^64</code> 次查询）</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">Proving cost structure</span><span class="zh">出证成本结构</span></strong></td>
-              <td><span class="en">Proves every layer of every token (≈71–93× per-GPU prefill time vs. 8×H100 FP8 vLLM)</span><span class="zh">逐层全量重证每一步计算（单张 H100 耗时约为 8×H100 FP8 vLLM 预填充的 71–93 倍）</span></td>
-              <td><span class="en">Proves a fixed cost-weighted random sample (<code>3 × 105 = 315</code> draws), decoupled from model depth</span><span class="zh">按算力成本随机抽查固定数量样本（默认 315 次），开销与总层数脱钩</span></td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div class="quote-box">
-          <span class="en"><strong>What a Verified Proof Guarantees:</strong> The provider holds a computation trace consistent with the real model configuration committed in <code>model_id</code>, that trace produced this visible reply for this request under the committed sampling rule (including hidden prompts and hidden chain of thought), and both the cost share of out-of-tolerance computation and the share of rule-violating tokens lie below public thresholds.</span>
-          <span class="zh"><strong>验证通过代表什么：</strong>服务商确实持有一条与 <code>model_id</code> 承诺的线上模型配置一致的计算轨迹；这条轨迹按规定的采样规则针对本次请求生成了用户看到的回复（包含其中隐藏的系统提示词与隐藏思维链）；且轨迹中超出硬件浮点误差范围的计算量占比、违反采样规则的 token 占比都低于公开阈值。</span>
-        </div>
-      </div>
-    </section>
-
-    <section id="architecture">
-      <div class="container">
-        <h2>
-          <span class="en">How It Works in Three Steps</span>
-          <span class="zh">三步完成出证与验证</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">Online serving adds read-only boundary recording; proof generation runs asynchronously after the reply finishes streaming.</span>
-          <span class="zh">在线服务挂接只读记录钩子；零知识证明在回复流式结束后于后台异步完成。</span>
-        </p>
-
-        <div class="diagram-box">
-          <svg viewBox="0 0 980 280" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="FlashProve-Next Workflow">
-            <defs>
-              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
-              </marker>
-            </defs>
-            <rect x="14" y="18" width="278" height="242" rx="12" fill="#f8fafc" stroke="#cbd5e1"/>
-            <rect x="30" y="60" width="246" height="44" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-            <line x1="153" y1="104" x2="153" y2="124" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="30" y="128" width="246" height="52" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-            <line x1="153" y1="180" x2="153" y2="200" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="30" y="204" width="246" height="42" rx="8" fill="#ccfbf1" stroke="#0f766e"/>
-
-            <rect x="322" y="18" width="308" height="242" rx="12" fill="#f8fafc" stroke="#cbd5e1"/>
-            <rect x="338" y="60" width="276" height="44" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-            <line x1="476" y1="104" x2="476" y2="124" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="338" y="128" width="276" height="52" rx="8" fill="#dbeafe" stroke="#1d4ed8"/>
-            <line x1="476" y1="180" x2="476" y2="200" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="338" y="204" width="276" height="42" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-
-            <rect x="660" y="18" width="306" height="242" rx="12" fill="#f8fafc" stroke="#cbd5e1"/>
-            <rect x="676" y="60" width="274" height="56" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-            <line x1="813" y1="116" x2="813" y2="136" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="676" y="140" width="274" height="44" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-            <line x1="813" y1="184" x2="813" y2="204" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
-            <rect x="676" y="206" width="274" height="40" rx="8" fill="#0f172a"/>
-
-            <line x1="276" y1="225" x2="672" y2="225" stroke="#0f766e" stroke-dasharray="4 3" stroke-width="1.2"/>
-            <line x1="614" y1="154" x2="672" y2="88" stroke="#1d4ed8" stroke-width="1.5" marker-end="url(#arrow)"/>
-
-            <g class="en">
-              <text x="30" y="44" font-size="13" font-weight="700" fill="#0f766e">1. COMMIT ONCE (MODEL DEPLOY)</text>
-              <text x="42" y="80" font-size="12" font-weight="600" fill="#0f172a">Real Weights (bf16 / fp8)</text>
-              <text x="42" y="96" font-size="11" fill="#475569">Reed–Solomon rows + salted column tree</text>
-              <text x="42" y="148" font-size="12" font-weight="600" fill="#0f172a">Model Config &amp; Secrets</text>
-              <text x="42" y="166" font-size="11" fill="#475569">Rounding bounds, hidden prompts, sampling key</text>
-              <text x="42" y="224" font-size="12" font-weight="700" fill="#0f172a">Publish model_id + Setup Proof</text>
-              <text x="42" y="238" font-size="11" fill="#0f766e">Reused across all replies; no wear-out</text>
-
-              <text x="338" y="44" font-size="13" font-weight="700" fill="#1d4ed8">2. SERVE ONLINE (vLLM 0.33)</text>
-              <text x="350" y="80" font-size="12" font-weight="600" fill="#0f172a">Standard API Request + Client Nonce</text>
-              <text x="350" y="96" font-size="11" fill="#475569">Multi-turn state · JSON Schema · Tool calls</text>
-              <text x="350" y="148" font-size="12" font-weight="700" fill="#0f172a">Normal Production Engine</text>
-              <text x="350" y="166" font-size="11" fill="#1e3a8a">Native FP · FlashAttention · CUDA Graph · Prefix Cache</text>
-              <text x="350" y="224" font-size="12" font-weight="600" fill="#0f172a">Stream Reply + proof_id</text>
-              <text x="350" y="238" font-size="11" fill="#475569">Background proving never blocks streaming</text>
-
-              <text x="676" y="44" font-size="13" font-weight="700" fill="#0f172a">3. PROVE ASYNC &amp; VERIFY ON CPU</text>
-              <text x="688" y="80" font-size="12" font-weight="600" fill="#0f172a">Folded ZK-Basefold + FracLogUp-GKR</text>
-              <text x="688" y="96" font-size="11" fill="#475569">Spot-check 153 / 315 blocks (0 Phase-2)</text>
-              <text x="688" y="110" font-size="11" fill="#475569">Fixed 8 MiB FPN2 / FPNZK2 container</text>
-              <text x="688" y="160" font-size="12" font-weight="600" fill="#0f172a">Zero-Knowledge Proof over 𝔽<tspan baseline-shift="sub" font-size="9">p</tspan><tspan baseline-shift="super" font-size="9">3</tspan></text>
-              <text x="688" y="176" font-size="11" fill="#475569">Reveals nothing beyond standard API output</text>
-              <text x="688" y="230" font-size="12" font-weight="700" fill="#ffffff">Verify on CPU (~10 ms Rust | ~10.8 s Py)</text>
-            </g>
-
-            <g class="zh">
-              <text x="30" y="44" font-size="13" font-weight="700" fill="#0f766e">1. 上线时承诺一次</text>
-              <text x="42" y="80" font-size="12" font-weight="600" fill="#0f172a">真实线上权重（bf16 / fp8）</text>
-              <text x="42" y="96" font-size="11" fill="#475569">纠错码行编码 + 加盐列树</text>
-              <text x="42" y="148" font-size="12" font-weight="600" fill="#0f172a">模型配置与私有参数</text>
-              <text x="42" y="166" font-size="11" fill="#475569">算子舍入合约、隐藏提示词、采样密钥</text>
-              <text x="42" y="224" font-size="12" font-weight="700" fill="#0f172a">发布 model_id + 设置证明</text>
-              <text x="42" y="238" font-size="11" fill="#0f766e">跨所有回复复用，出证次数不耗尽承诺</text>
-
-              <text x="338" y="44" font-size="13" font-weight="700" fill="#1d4ed8">2. 在线服务（vLLM 0.33）</text>
-              <text x="350" y="80" font-size="12" font-weight="600" fill="#0f172a">标准 API 请求 + 客户端随机数</text>
-              <text x="350" y="96" font-size="11" fill="#475569">多轮加密状态 · JSON Schema · 工具调用</text>
-              <text x="350" y="148" font-size="12" font-weight="700" fill="#0f172a">原样运行生产引擎</text>
-              <text x="350" y="166" font-size="11" fill="#1e3a8a">原生浮点 · FlashAttention · CUDA Graph · 前缀缓存</text>
-              <text x="350" y="224" font-size="12" font-weight="600" fill="#0f172a">流式返回回复 + proof_id</text>
-              <text x="350" y="238" font-size="11" fill="#475569">后台出证绝不阻塞流式输出</text>
-
-              <text x="676" y="44" font-size="13" font-weight="700" fill="#0f172a">3. 后台出证与纯 CPU 验证</text>
-              <text x="688" y="80" font-size="12" font-weight="600" fill="#0f172a">折叠 ZK-Basefold + FracLogUp-GKR</text>
-              <text x="688" y="96" font-size="11" fill="#475569">按算力抽查 153 / 315 块（零 Phase-2）</text>
-              <text x="688" y="110" font-size="11" fill="#475569">严格定长 8 MiB FPN2 / FPNZK2 容器</text>
-              <text x="688" y="160" font-size="12" font-weight="600" fill="#0f172a">𝔽<tspan baseline-shift="sub" font-size="9">p</tspan><tspan baseline-shift="super" font-size="9">3</tspan> 扩域零知识证明</text>
-              <text x="688" y="176" font-size="11" fill="#475569">不泄露标准 API 之外的任何信息</text>
-              <text x="688" y="230" font-size="12" font-weight="700" fill="#ffffff">普通 CPU 验证（Rust ~10 ms | Py ~10.8 s）</text>
-            </g>
-          </svg>
-        </div>
-
-        <div class="grid-3" style="margin-top:18px;">
-          <div class="card">
-            <h3><span class="en">Folded Zero-Phase-2 Backend (<code>8 MiB</code>)</span><span class="zh">零 Phase-2 折叠后端（定长 <code>8 MiB</code>）</span></h3>
-            <p>
-              <span class="en">Batched folded ZK-Basefold + FracLogUp-GKR eliminates the Phase-2 circuit blow-up, compressing unsliced <code>Qwen3-0.6B</code> (<code>ExtSeed-153</code>, <code>Q=128</code>, <code>1.47B</code> cells) and 36-layer <code>Qwen3-4B</code> into an exact <code>8 MiB</code> container with <code>~10 ms</code> Rust / <code>10.8 s</code> Python verification.</span>
-              <span class="zh">批量折叠 ZK-Basefold 与 FracLogUp-GKR 彻底消除了 Phase-2 膨胀，将完整 <code>Qwen3-0.6B</code>（<code>ExtSeed-153</code>, <code>Q=128</code>, 14.7 亿格）与 36 层 <code>Qwen3-4B</code> 压进精确 <code>8 MiB</code> 容器，支持 Rust 约 <code>10 ms</code> 与 Python <code>10.8 s</code> 验证。</span>
-            </p>
-          </div>
-          <div class="card">
-            <h3><span class="en">Local Rounding-Contract Checks</span><span class="zh">按硬件算子规则核验浮点误差</span></h3>
-            <p>
-              <span class="en">Each sampled block checks the engine's output against its own committed input using the operator's declared rounding bound, preventing cross-layer error blow-up while keeping <code>R32</code> numerics overhead around 1.2%–2.7% on vLLM.</span>
-              <span class="zh">在每个被抽查算子块上从引擎记录的真实输入出发传播单步舍入上限，误差不跨层爆炸；开启满足合约的 <code>R32</code> 浮点配置仅耗 1.2%–2.7% vLLM 吞吐。</span>
-            </p>
-          </div>
-          <div class="card">
-            <h3><span class="en">Private API &amp; Schema Semantics</span><span class="zh">完整商业 API 与结构化约束</span></h3>
-            <p>
-              <span class="en">Supports hidden system prompts, hidden <code>&lt;think&gt;</code> CoT, multi-turn AEAD state chains, tool witnesses, and minimal byte-DFA JSON Schema masks bound over 𝔽<sub>p</sub><sup>3</sup> in <code>O(k_2 Q_pad)</code> cells.</span>
-              <span class="zh">原生支持隐藏系统提示词、隐藏 <code>&lt;think&gt;</code> 思维链、跨轮加密状态链、工具调用见证，以及在 <code>O(k_2 Q_pad)</code> 格内绑定的最小字节自动机 JSON Schema 约束解码。</span>
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="roadmap">
-      <div class="container">
-        <h2>
-          <span class="en">Phased Release Roadmap</span>
-          <span class="zh">分阶段发布路线</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">Each stage is published only after passing its formal, empirical, and white-box forgery checks.</span>
-          <span class="zh">每个阶段都在完成全部形式化、真卡实测与白盒防伪造核验后对外公开。</span>
-        </p>
-        <div class="grid-3">
-          <div class="card">
-            <span class="pill done"><span class="en">Stage 0 · Released (v0.2.0)</span><span class="zh">Stage 0 · 已发布 (v0.2.0)</span></span>
-            <h3><span class="en">Theory, Lean 4 Proofs &amp; Calibration</span><span class="zh">完整理论、Lean 4 证明与真卡标定</span></h3>
-            <p>
-              <span class="en">Technical report, ten protocol specifications (<code>01–10</code>), standalone Lean 4.29.1 library, and GPU tolerance &amp; cheat-detection benchmarks.</span>
-              <span class="zh">包含英文技术论文、10 份协议规范（<code>01–10</code>）、独立 Lean 4.29.1 证明库以及真实模型浮点与防作弊实测数据。</span>
-            </p>
-          </div>
-          <div class="card">
-            <span class="pill done"><span class="en">v1.0.0 · Released</span><span class="zh">v1.0.0 · 已发布</span></span>
-            <h3><span class="en">Folded Zero-Phase-2 Backend, Rust <code>FPN2</code> &amp; 28 Lean Modules</span><span class="zh">统一零 Phase-2 折叠后端、Rust <code>FPN2</code> 与 28 Lean 模块</span></h3>
-            <p>
-              <span class="en">Unified <code>multi_gkr</code> + <code>multi_pcs</code> folded prover (<code>0</code> Phase-2 cells, fixed <code>8 MiB</code> <code>FPNZK2</code>), zero-dependency Rust <code>fpn-verify</code> (<code>~10 ms</code> CPU), RTX 6000D dense/MoE validation (<code>Qwen3-0.6B</code>, <code>Qwen3-4B</code>, live <code>vLLM</code> <code>Qwen3-30B-A3B-FP8</code>), and 28 Lean 4 modules (696 declarations).</span>
-              <span class="zh">发布统一 <code>multi_gkr</code> + <code>multi_pcs</code> 折叠引擎（零 Phase-2、定长 <code>8 MiB</code> <code>FPNZK2</code>）、零依赖 Rust <code>fpn-verify</code>（<code>~10 ms</code> CPU）、RTX 6000D 稠密与 MoE 全线实测（<code>Qwen3-0.6B</code>、<code>Qwen3-4B</code>、真在线 <code>vLLM</code> <code>Qwen3-30B-A3B-FP8</code>）与 28 个 Lean 4 模块（696 条声明）。</span>
-            </p>
-          </div>
-          <div class="card">
-            <span class="pill plan"><span class="en">v2 · Roadmap</span><span class="zh">v2 · 后续路线</span></span>
-            <h3><span class="en">Single Rust CLI for Interactive Replies &amp; Universal Architecture Hiding</span><span class="zh">全回复交互轮入 Rust 单一 CLI 与跨架构全隐藏</span></h3>
-            <p>
-              <span class="en">Compile full 12-round interactive <code>reply_zk</code> circuits into a self-contained <code>CircuitDesc</code> for single-binary Rust verification, expand 5-in-1 shared-root topology hiding, and formalize Relation 2 / 6 in Lean 4.</span>
-              <span class="zh">将全回复 12 轮交互电路下沉为自包含 <code>CircuitDesc</code> 接入单一 Rust CLI，拓展五合一共享根全隐藏架构，并推进 Relation 2/6 的 Lean 4 形式化。</span>
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="formal">
-      <div class="container">
-        <h2>
-          <span class="en">Lean 4 Formalization &amp; Scope</span>
-          <span class="zh">Lean 4 机器检验范围与边界</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">All 28 Lean 4.29.1 modules (696 declarations) build cleanly with zero <code>sorry</code>, zero <code>native_decide</code>, and only Lean's three standard axioms.</span>
-          <span class="zh">全库 28 个 Lean 4.29.1 模块（696 条定理声明）零 <code>sorry</code>、禁 <code>native_decide</code>，仅依赖 Lean 标准三条公理编译通过。</span>
-        </p>
-
-        <div class="grid-2">
-          <div class="card">
-            <span class="pill done"><span class="en">Machine-Checked in Lean 4 (28 Modules / 696 Decls)</span><span class="zh">已由 Lean 4 机器证明（28 模块 / 696 声明）</span></span>
-            <h3><span class="en">Protocol Soundness, Executable <code>FPN2</code> Verifiers &amp; IR Gadgets</span><span class="zh">协议可靠性、可执行 <code>FPN2</code> 验证器与 IR 算子翻译校验</span></h3>
-            <p>
-              <span class="en">19 protocol modules (219 declarations) cover round-by-round lifetime soundness (<code>ProtocolBridge</code>, <code>RoundByRound</code>), all 16 sample-count table cells (<code>LifetimeSoundness</code>), bucketed top-p sampling (<code>BucketSampling</code>), JSON-Schema vocabulary-mask binding (<code>ConstrainedMask</code>), causal multi-round masking (<code>MaskJoint</code>), and modern architecture identities. 9 additional <code>FPN2</code> modules (477 declarations) formalize executable byte verifiers (<code>VerifyBytes</code>, <code>Fpn2Rel3</code>–<code>5</code>; 131/131 golden vectors), concrete Goldilocks 𝔽<sub>p</sub><sup>3</sup> soundness (<code>Fpn2Soundness</code>), six IR gadget families (<code>Fpn2Gadgets</code>), and <code>ProtocolRBRSpec</code> instantiation at <code>verifyBytesRel4</code>/<code>5</code> (<code>Fpn2EndToEnd</code>).</span>
-              <span class="zh">19 个协议模块（219 条声明）覆盖全生命周期逐轮可靠性（<code>ProtocolBridge</code>、<code>RoundByRound</code>）、16 格抽查表、分桶采样、JSON Schema 词表掩码绑定、因果多轮盲化与多架构代数恒等式；9 个新增 <code>FPN2</code> 模块（477 条声明）形式化可执行字节级验证器（<code>VerifyBytes</code>、<code>Fpn2Rel3</code>–<code>5</code>，131/131 黄金向量）、具体 Goldilocks 𝔽<sub>p</sub><sup>3</sup> 可靠性（<code>Fpn2Soundness</code>）、六大 IR 算子翻译校验（<code>Fpn2Gadgets</code>）及面向可执行验证器的端到端规约实例化（<code>Fpn2EndToEnd</code>）。</span>
-            </p>
-          </div>
-          <div class="card">
-            <span class="pill warn"><span class="en">Stated Explicitly Outside Lean</span><span class="zh">明确列在 Lean 之外的前提</span></span>
-            <h3><span class="en">Cryptographic Primitives &amp; Real Floating-Point Bounds</span><span class="zh">底层密码学假设与实数浮点误差推导</span></h3>
-            <p>
-              <span class="en">Basefold unique-decoding proximity soundness (<code>A-PCS</code>), mechanical extraction linking Python circuit-builder code to Lean's <code>ProtocolRBRSpec</code> / <code>CompiledCS</code>, multi-proof ROM/PRG hybrids, and real-valued floating-point error propagation formulas (backed by paper proofs, 392,928 hardware-tested blocks, and 33 white-box forgery &amp; tamper checks) are documented explicitly in <code>specs/07</code>.</span>
-              <span class="zh">Basefold 多项式承诺本身的邻近可靠性假设、Python 电路代码与 Lean 抽象约束系统的机械提取连接、多证明随机预言机归约，以及实数浮点误差传播公式（由论文数学证明、39 万块真卡实测与 33 项白盒伪造及篡改测试支撑）均在 <code>specs/07</code> 中逐条列明。</span>
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="benchmarks">
-      <div class="container">
-        <h2>
-          <span class="en">End-to-End Proving &amp; Hardware Measurements</span>
-          <span class="zh">端到端出证与真实模型硬件实测</span>
-        </h2>
-        <p class="section-lead">
-          <span class="en">Public receipts under <code>benchmarks/</code> spanning <strong>NVIDIA RTX 6000D 84 GB</strong> (v1.0.0 folded backend &amp; Blackwell calibration), <strong>RTX 4070 Ti SUPER 16 GB</strong> (Stage 1 streaming baseline), and <strong>Apple M1 CPU</strong> (Rust <code>fpn-verify</code>).</span>
-          <span class="zh">全部实测 JSON 公开收录于 <code>benchmarks/</code>，覆盖 <strong>NVIDIA RTX 6000D 84 GB</strong>（v1.0.0 折叠后端与 Blackwell 标定）、<strong>RTX 4070 Ti SUPER 16 GB</strong>（Stage 1 流式基线）与 <strong>Apple M1 CPU</strong>（Rust <code>fpn-verify</code>）。</span>
-        </p>
-
-        <table>
-          <thead>
-            <tr>
-              <th><span class="en">Benchmark</span><span class="zh">测试项目</span></th>
-              <th><span class="en">Model &amp; Stack</span><span class="zh">测试模型与环境</span></th>
-              <th><span class="en">Measured Result</span><span class="zh">实测结果</span></th>
-              <th><span class="en">Honest Scope &amp; Boundaries</span><span class="zh">口径与诚实边界</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong><span class="en">v1.0 Folded Reply (<code>ExtSeed-153</code>, <code>Q=128</code>)</span><span class="zh">v1.0 折叠全回复（<code>ExtSeed-153</code>, <code>Q=128</code>）</span></strong></td>
-              <td>Unsliced <code>Qwen3-0.6B</code> (RTX 6000D, <code>102+51</code>, unique decoding <code>≤ 2^-106</code>)</td>
-              <td><strong>1.47B cells</strong> (<code>0</code> Phase-2) · <strong>8 MiB <code>FPNZK2</code></strong> · <strong>450.2 s</strong> prove (<code>569.8 s</code> total) · <strong>10.76 s</strong> CPU verify</td>
-              <td><span class="en"><code>99.7 GiB</code> peak RSS / <code>55.0 GiB</code> VRAM; <code>ε ≤ 2^-20</code> at <code>Q_samp ≤ 2^30</code>; Python verifier (<code>1.14 GiB</code> RSS); <code>Q=100</code> receipt also archived (<code>461.1 s</code>). Separate <code>8+4</code> matrix: <strong>14/14</strong> pass (incl. real 28L perturbed &amp; int4 weights).</span><span class="zh">峰值 <code>99.7 GiB</code> RAM / <code>55.0 GiB</code> 显存；<code>ε ≤ 2^-20</code>（<code>Q_samp ≤ 2^30</code>）；Python 验证器（<code>1.14 GiB</code>）；另归档 <code>Q=100</code> 回执（<code>461.1 s</code>）。独立 <code>8+4</code> 矩阵 <strong>14/14</strong> 全过（含真实 28 层改权重与 int4 权重）。</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">v1.0 Folded 4B Reply (Dev <code>4+2</code>)</span><span class="zh">v1.0 4B 折叠全回复（开发档 <code>4+2</code>）</span></strong></td>
-              <td>Unsliced <code>Qwen3-4B</code> (4.02B, 36L, RTX 6000D, <code>Q=100</code>)</td>
-              <td><strong>259.1M cells</strong> (<code>0</code> Phase-2) · <strong>8 MiB <code>FPNZK2</code></strong> · <strong>160.3 s</strong> prove (<code>273.0 s</code> total) · <strong>7.18 s</strong> CPU verify</td>
-              <td><span class="en"><code>655.4 s</code> one-time weight commit; <code>0</code> gadget errors across 36 layers (<code>58.2 GiB</code> RSS / <code>47.8 GiB</code> VRAM). Dev draw count <code>4+2</code> (production-draw 4B open).</span><span class="zh">一次性 4B 权重承诺 <code>655.4 s</code>，36 层 <code>0</code> 算子报错（<code>58.2 GiB</code> RAM / <code>47.8 GiB</code> 显存）；开发抽查档 <code>4+2</code>（生产抽查档待补）。</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">Live <code>vLLM 0.33</code> 30B MoE Relation 6</span><span class="zh">真在线 <code>vLLM 0.33</code> 30B MoE 关系 6</span></strong></td>
-              <td><code>Qwen3-30B-A3B-FP8</code> (RTX 6000D) + Rust <code>fpn-verify</code></td>
-              <td><strong>45.1 s</strong> lazy precommit (<code>135 MiB</code> buffers, <code>192×</code> less) · <strong>1.49 s</strong> prove · <strong>23.4 ms</strong> Rust verify</td>
-              <td><span class="en"><code>64/64</code> integer-faithful tiles, <strong>0 B</strong> plaintext activations disclosed, all forgeries rejected. Component milestone: opens public weight tiles (<code>16.8 MB</code>).</span><span class="zh"><code>64/64</code> 整数保真瓦片、<strong>0 B</strong> 明文激活披露、伪造全拒；组件级里程碑（打开公开权重瓦片 <code>16.8 MB</code>）。</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">Rust <code>FPN2</code> Relation 2 &amp; Calibration</span><span class="zh">Rust <code>FPN2</code> 关系 2 与五模型标定</span></strong></td>
-              <td>Apple M1 CPU (<code>Q=72</code>) · 5 Blackwell checkpoints (RTX 6000D)</td>
-              <td><strong>10.1 ms</strong> Rust / <strong>118.4 ms</strong> Python (<code>8 MiB</code>) · <strong>0 / 3.81M</strong> honest false rejections · <strong>−1.15%..−13.14%</strong> async capture</td>
-              <td><span class="en">Relation 2 demo runs a 64-row reference circuit (lowering 12-round <code>reply_zk</code> into Rust is next work). Async capture (6 <code>TIER_B</code> cells vs <code>numerics_r32</code>, <code>−1.15%</code> single-stream <code>b1,c256</code> to <code>−13.14%</code> <code>b8,c8192</code>, 0 extra syncs/overflows); fleet overhead <code>≤100%</code> uses <code>p_audit ≤ 1%</code> deterrence.</span><span class="zh">关系 2 Demo 验 64 行参考电路（12 轮下沉 Rust 属下一步）；异步采集 6 格相对 <code>numerics_r32</code>（单流 <code>b1,c256 −1.15%</code> 至 <code>b8,c8192 −13.14%</code>，0 额外同步/溢出）；全量集群开销 <code>≤100%</code> 依赖 <code>p_audit ≤ 1%</code> 概率抽审威慑。</span></td>
-            </tr>
-            <tr>
-              <td><strong><span class="en">Stage 1 Streaming Baseline (<code>NI-315</code>)</span><span class="zh">Stage 1 流式基线（<code>NI-315</code>）</span></strong></td>
-              <td>Unsliced <code>Qwen3-0.6B</code> (4070TiS 16 GB, <code>210+105</code>)</td>
-              <td><strong>5.25B cells</strong> · <strong>21.0 GiB</strong> RSS (<code>0 B</code> spill) · <strong>3,877.7 s</strong> GPU · <strong>12.02 s</strong> CPU verify</td>
-              <td><span class="en">Non-interactive <code>ε ≤ 2^-40</code> (<code>Q ≤ 2^64</code>), <code>1.51 B/cell</code> streaming, includes <code>116</code> hidden CoT tokens + 8.67B-cell <code>π_setup</code> (<code>59.9 s</code> CPU verify).</span><span class="zh">纯非交互 <code>ε ≤ 2^-40</code>（<code>Q ≤ 2^64</code>）、<code>1.51 B/格</code> 流式内存，含 <code>116</code> 隐藏 CoT token 与 86.7 亿格 <code>π_setup</code>（CPU 验 <code>59.9 s</code>）。</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-  </main>
-
-  <footer>
-    <div class="container">
-      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-        <div>
-          <strong>FlashProve-Next</strong> · By Liang Song · Apache-2.0 License ·
-          <span class="en">Release <code>v1.0.0</code> (November 2026)</span>
-          <span class="zh">发布版 <code>v1.0.0</code>（2026 年 11 月）</span>
-        </div>
-        <div>
-          <a href="https://github.com/s-JoL/FlashProve-Next" target="_blank" rel="noopener">GitHub</a> ·
-          <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/REVIEW.md" target="_blank" rel="noopener"><span class="en">Reviewer Guide</span><span class="zh">审阅指南</span></a> ·
-          <a href="specs.html"><span class="en">Specifications</span><span class="zh">协议规范</span></a> ·
-          <a href="paper/FlashProve-Next.pdf"><span class="en">Technical Report PDF</span><span class="zh">论文 PDF</span></a>
-        </div>
+      <div>
+        <h3>Not checked</h3>
+        <ul>
+          <li>How a token was chosen. A provider holding the weights could write text with a cheaper model and run
+            the committed model forward over it.</li>
+          <li>Units no draw picked. A cheat confined to 1 of 36 layers is missed about 64&nbsp;% of the time
+            (calculated, best case); a cheat in every layer is hit by every draw.</li>
+          <li>Whether the committed model is a good one: a public release channel must say what <code>model_id</code>
+            names.</li>
+        </ul>
       </div>
     </div>
-  </footer>
+    <div class="scroll" style="margin-top:28px">
+      <table>
+        <thead><tr><th>A provider tries to</th><th>Measured result (one trial each)</th></tr></thead>
+        <tbody>
+          <tr><td>answer with another model or checkpoint (<code>Qwen3-0.6B</code> claiming <code>Qwen3-4B</code>, same-shape checkpoint, cross-family impersonation)</td><td>3 / 3 rejected</td></tr>
+          <tr><td>quantize one projection (<code>k</code>, <code>v</code>, <code>o</code>, <code>up</code>, <code>down</code>) to <code>int4</code> in all layers of <code>Qwen3-4B</code></td><td>4 / 5 rejected; <b><code>down_proj</code> accepted</b> (see below)</td></tr>
+          <tr><td>skip the middle half of layers, or evict 50&nbsp;% of prompt KV (<code>Qwen3-4B</code>)</td><td>2 / 2 rejected</td></tr>
+          <tr><td>swap the hidden prompt, use a non-canonical cache scale, or inject RMSNorm padding (<code>Qwen3-4B</code>)</td><td>3 / 3 rejected</td></tr>
+          <tr><td>edit request or reply tokens after proving (<code>Qwen3-4B</code>)</td><td>2 / 2 rejected</td></tr>
+          <tr><td>quantize the back half of MoE experts (<code>gpt-oss-20b</code>, <code>30B-FP8</code>)</td><td>2 / 2 rejected</td></tr>
+          <tr><td>halve active MoE experts (<code>top-4 → top-2</code>, <code>top-8 → top-4</code>)</td><td>2 / 2 rejected</td></tr>
+          <tr><td>drop attention sinks (<code>gpt-oss-20b</code>) or tamper FP8 block scales (<code>30B</code>)</td><td>2 / 2 rejected</td></tr>
+          <tr><td>quantize one tail MoE expert (<code>expert 127</code> of 128)</td><td>2 / 8 hit; honest prover refused both; 1 forged proof tested &amp; rejected</td></tr>
+          <tr><td>forge a strict JSON Schema reply (live vLLM benchmark, earlier circuit revision)</td><td>1 / 1 rejected</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small" style="margin-top:12px">Measured on an RTX 6000D under the released unified
+      <code>circuit_root</code> (<code>9baa4dc2…</code>) unless noted, verified independently by Rust, WebAssembly,
+      and pure Python. The dense rows come from a 14-case cheating matrix on <code>Qwen3-4B</code> with
+      <code>Qwen3-0.6B</code> as the impersonator (13 of 14 rejected); the MoE rows come from the unified
+      three-model benchmark (<code>Qwen3-4B</code>, <code>gpt-oss-20b</code>, <code>Qwen3-30B-A3B-FP8</code>). All
+      use the development draw budget of 8&nbsp;+&nbsp;8&nbsp;+&nbsp;8 attention, MLP, and output draws per proof.
+      An earlier pre-unification dense circuit, which captured dense <code>gate</code>/<code>up</code> outputs
+      separately, rejected all 14 cases on <code>Qwen3-0.6B</code>. Spot checks over coarse bands can miss cheats
+      that touch few units: <code>int4</code> on <code>Qwen3-4B</code> <code>down_proj</code> passed all three
+      verifiers at 8 FFN draws, a companion analysis recorded one passing <code>int4</code> <code>up_proj</code>
+      forgery (estimated 16.51&nbsp;% miss at 8 draws, 6.13&nbsp;&times;&nbsp;10<sup>&minus;9</sup> at 84), and the
+      single tail expert above was hit in only 2 of 8 challenges. Details:
+      <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/guide/what-is-proved.md">what is proved</a>,
+      <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/guide/known-limits.md">known limits</a>.</p>
+  </div>
+</section>
 
-  <script>
-    function setLang(lang) {
-      document.body.setAttribute('data-lang', lang);
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      document.getElementById('btn-en').classList.toggle('active', lang === 'en');
-      document.getElementById('btn-zh').classList.toggle('active', lang === 'zh');
-      try { localStorage.setItem('fpn_lang', lang); } catch (e) {}
-    }
-    (function initLang() {
-      try {
-        var saved = localStorage.getItem('fpn_lang');
-        if (saved === 'zh' || saved === 'en') setLang(saved);
-      } catch (e) {}
-    })();
-  </script>
+<section id="cost">
+  <div class="wrap">
+    <h2>What it costs</h2>
+    <p class="sub">Measured on a single RTX 6000D in the live vLLM benchmark (HTTP serving of <code>Qwen3-4B</code>)
+      and the unified three-model benchmark (<code>Qwen3-4B</code>, <code>gpt-oss-20b</code>,
+      <code>Qwen3-30B-A3B-FP8</code>: three checkpoints across two model families, Qwen3 dense/MoE and gpt-oss MoE,
+      sharing <code>circuit_root</code> <code>9baa4dc2…</code>). Proving and verification times are at the
+      development draw budget of 8&nbsp;+&nbsp;8&nbsp;+&nbsp;8 draws per proof.</p>
+    <div class="stats">
+      <div><div class="v">50.3 %</div><div class="c">live HTTP serving kept on Qwen3-4B (live vLLM benchmark: 476.1 of 945.7 tok/s); unified benchmark, in-process C<sub>pre</sub>: 57.8 % (4B), 59.5 % (20B), 43.7 % (30B-FP8)</div></div>
+      <div><div class="v">595 B</div><div class="c"><code>post_commit</code> receipt per reply (631 B stateless); constant 8,192 B encrypted <code>state_blob</code> for multi-turn</div></div>
+      <div><div class="v">8,388,608 B</div><div class="c">fixed-size proof fetched asynchronously; 7.6 MiB (7,985,467 B) unified circuit descriptor compiled once per profile</div></div>
+      <div><div class="v">359–366 ms</div><div class="c">Rust verification of the three unified-benchmark proofs on CPU (527–597 ms WASM, 2.46–2.48 s Python; 283–391 ms Rust and 485–631 ms WASM across all 24 honest proofs); draw budget 8 + 8 + 8</div></div>
+      <div><div class="v">50–114 s</div><div class="c">prove stage for one unified-benchmark proof with the Python prover at draw budget 8 + 8 + 8 (50.1 s 4B, 114.2 s 20B, 92.8 s 30B-FP8; trace build and witness assembly add 4.0 s, 60.5 s, and 41.7 s); 45–52 s in the live vLLM benchmark; 37.4 s for Qwen3-0.6B at 4k in the long-context benchmark; 24.1 GiB peak process-tree PSS in the batch-prover benchmark</div></div>
+    </div>
+    <p class="small" style="margin-top:12px">Proving cost (334–383× batch-amortized serving time for <code>Qwen3-4B</code> in the live vLLM benchmark) and
+      30B online hashing overhead are the main bottlenecks targeted for v2.1. Receipts and method:
+      <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/guide/performance.md">performance</a>.</p>
+  </div>
+</section>
+
+<section id="lean">
+  <div class="wrap">
+    <h2>What is machine-checked</h2>
+    <p class="sub">Lean 4 checks 37 modules and 998 axiom-audited declarations, with no <code>sorry</code> and only
+      the standard axioms: sumcheck, LogUp and spot-check bounds, Reed–Solomon and multi-round masking, executable
+      byte-to-typed refinement of the relation verifiers, and conditional soundness and simulator theorems that rest
+      on explicit assumption records. Lowering the Python circuit DSL to those predicates is tested, not proved.</p>
+    <p style="margin:0">
+      <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/lean/STATEMENTS.html">Statements in words beside their Lean source</a>
+      (download and open in a browser) ·
+      <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/lean/THEOREM.md">theorem inventory and premises</a> ·
+      <a href="specs.html">wire-format specifications</a> ·
+      <a href="paper/FlashProve-Next.pdf">technical report (PDF)</a>
+    </p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    Independent personal research project; not affiliated with or endorsed by Anthropic. FlashProve is © Anthropic PBC.<br />
+    FlashProve-Next · Apache 2.0 · There has been no independent security audit; do not rely on this code to protect
+    weights that must stay secret. ·
+    <a href="https://github.com/s-JoL/FlashProve-Next">GitHub</a> ·
+    <a href="https://github.com/s-JoL/FlashProve-Next/blob/main/README.zh-CN.md">简体中文</a>
+  </div>
+</footer>
+
+<script type="module">
+import { loadVerifier, bytesToHex, hexToBytes } from "./wasm/fpn_verify.mjs";
+import { circuitRootOf, stmtDigestOf } from "./wasm/blake2b.mjs";
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => n.toLocaleString("en-US");
+const short = (h) => `${h.slice(0, 16)}…${h.slice(-8)}`;
+const tick = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+const S = { v: null, m: null, proof: null, desc: null, pub: null, pub0: null, runs: 0 };
+const TOK_OFF = 8 + 2 + 8 + 2 + 4;            // FPN2PUB\0 | u16 n_vals | u64 len | u16 n_seqs | u32 seq len | u64 tokens
+
+async function fetchBytes(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+async function gunzip(bytes) {
+  if (typeof DecompressionStream === "undefined") throw new Error("this browser has no DecompressionStream");
+  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+const maybeGunzip = (b) => (b[0] === 0x1f && b[1] === 0x8b ? gunzip(b) : b);
+async function sha256(b) {
+  if (!globalThis.crypto?.subtle) return null;
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b)));
+}
+const u16 = (b, o) => b[o] | (b[o + 1] << 8);
+function descInfo(d) {
+  const magic = new TextDecoder().decode(d.subarray(0, 8));
+  if (magic !== "FPN2DESC" || d.length < 15) return null;
+  return { version: u16(d, 8), queries: u16(d, 11), groups: u16(d, 13) };
+}
+function readTokens(pub) {
+  const dv = new DataView(pub.buffer, pub.byteOffset, pub.byteLength);
+  const n = dv.getUint32(TOK_OFF - 4, true);
+  return Array.from({ length: n }, (_, i) => Number(dv.getBigUint64(TOK_OFF + 8 * i, true)));
+}
+function statement(pub) {
+  const dom = new TextEncoder().encode(S.m.stmt_domain);
+  const st = new Uint8Array(dom.length + 1 + pub.length);
+  st.set(dom);
+  st.set(pub, dom.length + 1);
+  return st;
+}
+const tag = (el, ok, text) => { el.className = `tag ${ok ? "ok" : "bad"}`; el.textContent = text; };
+
+function show(res, ms, detail, region) {
+  const box = $("result");
+  box.className = `result ${res.ok ? "ok" : "bad"}`;
+  $("r-verdict").textContent = res.ok ? "VERIFIED" : `REJECTED: ${res.error}`;
+  $("r-time").textContent = `${ms.toFixed(1)} ms`;
+  $("r-detail").innerHTML = detail;
+  for (const li of $("layout").children) li.classList.toggle("hit", li.dataset.r === region);
+}
+function log(kind, change, res, ms) {
+  const t = $("log");
+  t.hidden = false;
+  const tr = document.createElement("tr");
+  const cls = res.ok ? "okc" : "badc";
+  tr.innerHTML = `<td class="n">${++S.runs}</td><td></td><td></td><td class="n ${cls}"></td><td class="n">${ms.toFixed(1)} ms</td>`;
+  tr.children[1].textContent = kind;
+  tr.children[2].textContent = change;
+  tr.children[3].textContent = res.ok ? "VERIFIED" : `REJECTED: ${res.error}`;
+  t.tBodies[0].prepend(tr);
+  while (t.tBodies[0].rows.length > 12) t.tBodies[0].lastChild.remove();
+}
+function timedVerify(args) {
+  const t0 = performance.now();
+  const res = S.v.verifyRelation2(args);
+  return [res, performance.now() - t0];
+}
+
+function renderTokens() {
+  const cur = readTokens(S.pub), orig = readTokens(S.pub0);
+  const box = $("toks");
+  box.textContent = "";
+  cur.forEach((t, i) => {
+    const b = document.createElement("button");
+    b.className = `tok${t !== orig[i] ? " edited" : ""}`;
+    b.textContent = t;
+    b.title = `token ${i}: click to change`;
+    b.addEventListener("click", () => {
+      new DataView(S.pub.buffer).setBigUint64(TOK_OFF + 8 * i, BigInt((t + 1) % 64), true);
+      renderTokens();
+    });
+    box.append(b);
+  });
+  const edited = cur.some((t, i) => t !== orig[i]);
+  $("tok-reset").hidden = !edited;
+  const stmt = bytesToHex(stmtDigestOf(statement(S.pub)));
+  $("b-stmt").textContent = stmt;
+  if (stmt === S.m.stmt_digest) tag($("b-stmt-tag"), true, "recomputed from your tokens");
+  else tag($("b-stmt-tag"), false, "your tokens differ from the proven reply");
+  S.stmt = stmt;
+}
+
+async function init() {
+  if (location.protocol === "file:") $("file-warning").hidden = false;
+  const [wasm, m] = await Promise.all([fetchBytes("wasm/fpn_wasm.wasm"), fetch("wasm/demo/manifest.json").then((r) => r.json())]);
+  S.m = m;
+  S.v = await loadVerifier(await WebAssembly.compile(wasm));
+  const wsha = await sha256(wasm);
+  $("b-wasm").innerHTML = `<code>fpn_wasm.wasm</code> · ${fmt(wasm.length)} B · no imports`
+    + (wsha ? `<br><span class="hex" title="SHA-256">sha256 ${short(wsha)}</span>` : "");
+  const [gz, desc, pub] = await Promise.all(["proof.fpn2.gz", "desc.bin", "pub.bin"].map((f) => fetchBytes(`wasm/demo/${f}`)));
+  S.proof = await gunzip(gz);
+  S.desc = desc;
+  S.pub0 = pub;
+  S.pub = Uint8Array.from(pub);
+  const psha = await sha256(S.proof);
+  const used = m.body_used_bytes, end = 128 + used;
+  $("b-proof").innerHTML = `${fmt(S.proof.length)} B (${fmt(gz.length)} B gzip) · body ${fmt(used)} B, rest zero`
+    + (psha ? (psha === m.sha256["proof.fpn2"] ? ' <span class="tag ok">sha256 matches</span>' : ' <span class="tag bad">sha256 differs</span>') : "");
+  const di = descInfo(desc);
+  $("b-desc").innerHTML = `${fmt(desc.length)} B · CircuitDesc v${di.version} · <b>Q = ${di.queries}</b>`
+    + (di.queries >= 128 ? ' <span class="tag ok">Q ≥ 128</span>' : ' <span class="tag bad">Q &lt; 128</span>');
+  const root = bytesToHex(circuitRootOf(desc));
+  $("b-root").textContent = root;
+  tag($("b-root-tag"), root === m.circuit_root, root === m.circuit_root ? "recomputed from desc.bin" : "differs from manifest");
+  S.root = root;
+  $("bar-body").style.width = `${Math.max(1, (100 * end) / S.proof.length).toFixed(2)}%`;
+  $("lay-body").textContent = `288 – ${fmt(end - 1)} · ${fmt(end - 288)} B`;
+  $("lay-pad").textContent = `${fmt(end)} – ${fmt(S.proof.length - 1)} · ${fmt(S.proof.length - end)} B of zeros`;
+  renderTokens();
+  S.stmt0 = S.stmt;
+  document.querySelectorAll("button[disabled]").forEach((b) => { if (b.id !== "btn-own") b.disabled = false; });
+}
+
+$("tok-reset").addEventListener("click", () => { S.pub = Uint8Array.from(S.pub0); renderTokens(); });
+
+$("btn-honest").addEventListener("click", async () => {
+  $("r-verdict").textContent = "verifying…";
+  await tick();
+  const [res, ms] = timedVerify({ proof: S.proof, circuitDesc: S.desc, publicInputs: S.pub, circuitRoot: S.root, stmtDigest: S.stmt });
+  const edited = S.stmt !== S.m.stmt_digest;
+  const detail = edited
+    ? "Your copy of the reply differs from the proven one, so the statement digest you computed does not match the proof."
+    : `Pins recomputed in this tab from <code>desc.bin</code> and your tokens; header, GKR, sumchecks and the
+       <code>Q = ${descInfo(S.desc).queries}</code> query openings all check.`;
+  show(res, ms, detail, edited ? "header" : null);
+  log(edited ? "honest proof, edited tokens" : "honest proof", edited ? "client tokens edited" : "none", res, ms);
+});
+
+document.querySelectorAll("button[data-tamper]").forEach((btn) => btn.addEventListener("click", async () => {
+  const t = S.m.tamper.find((x) => x.id === btn.dataset.tamper);
+  $("r-verdict").textContent = "verifying…";
+  await tick();
+  const bad = S.proof.slice();
+  const before = bad[t.offset];
+  bad[t.offset] ^= t.xor;
+  // Tampers always use the proven tokens, so the only difference from the honest run is the flipped byte.
+  const [res, ms] = timedVerify({ proof: bad, circuitDesc: S.desc, publicInputs: S.pub0, circuitRoot: S.root, stmtDigest: S.stmt0 });
+  const hx = (x) => `0x${x.toString(16).padStart(2, "0")}`;
+  const change = `byte ${fmt(t.offset)}: ${hx(before)} → ${hx(bad[t.offset])}`;
+  const expectNote = res.error === t.expect ? "" : ` (expected ${t.expect})`;
+  show(res, ms, `${change} in the ${t.label}.${expectNote}`, t.id);
+  log(`tamper: ${t.label}`, change, res, ms);
+}));
+
+// ---- check your own files
+const own = { proof: null, desc: null, pub: null };
+function sniff(b, name) {
+  const head = new TextDecoder().decode(b.subarray(0, 8));
+  if (name.endsWith(".json")) return "man";
+  if (head === "FPN2DESC") return "desc";
+  if (head === "FPN2PUB\u0000") return "pub";
+  if ((b[0] === 0x1f && b[1] === 0x8b) || head.startsWith("FPN2")) return "proof";
+  return null;
+}
+async function take(kind, file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  if (kind === "man") {
+    const j = JSON.parse(new TextDecoder().decode(raw));
+    if (j.circuit_root) $("i-root").value = j.circuit_root;
+    if (j.stmt_digest) $("i-stmt").value = j.stmt_digest;
+    return;
+  }
+  const b = kind === "proof" ? await maybeGunzip(raw) : raw;
+  own[kind] = b;
+  let info = `${file.name} · ${fmt(b.length)} B`;
+  if (kind === "desc") {
+    const di = descInfo(b);
+    info += di ? ` · CircuitDesc v${di.version}, Q = ${di.queries} · root ${short(bytesToHex(circuitRootOf(b)))}` : " · not a CircuitDesc";
+  }
+  $(`o-${kind}`).textContent = info;
+  $("btn-own").disabled = !(own.proof && own.desc && S.v);
+}
+for (const k of ["proof", "desc", "pub"]) $(`f-${k}`).addEventListener("change", (e) => e.target.files[0] && take(k, e.target.files[0]).catch(fail));
+$("f-man").addEventListener("change", (e) => e.target.files[0] && take("man", e.target.files[0]).catch(fail));
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  for (const f of e.dataTransfer.files) {
+    const kind = sniff(new Uint8Array(await f.slice(0, 8).arrayBuffer()), f.name.toLowerCase());
+    if (kind) await take(kind, f).catch(fail);
+  }
+});
+$("btn-own").addEventListener("click", async () => {
+  const pin = (id) => {
+    const s = $(id).value.trim().toLowerCase();
+    if (!s) return null;
+    if (!/^[0-9a-f]{64}$/.test(s)) throw new Error(`${id === "i-root" ? "circuit_root" : "stmt_digest"} must be 64 hex characters`);
+    return hexToBytes(s);
+  };
+  try {
+    const circuitRoot = pin("i-root"), stmtDigest = pin("i-stmt");
+    $("r-verdict").textContent = "verifying…";
+    await tick();
+    const [res, ms] = timedVerify({ proof: own.proof, circuitDesc: own.desc, publicInputs: own.pub, circuitRoot, stmtDigest,
+      allowReduced: $("i-reduced").checked });
+    show(res, ms, `Your files: proof ${fmt(own.proof.length)} B, descriptor ${fmt(own.desc.length)} B`
+      + (own.pub ? `, public inputs ${fmt(own.pub.length)} B.` : ", no public inputs."), null);
+    log("your files", "—", res, ms);
+    $("result").scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (e) { fail(e); }
+});
+
+function fail(e) {
+  $("result").className = "result bad";
+  $("r-verdict").textContent = "Error";
+  $("r-time").textContent = "";
+  $("r-detail").textContent = String(e && e.message ? e.message : e);
+}
+init().catch(fail);
+</script>
 </body>
 </html>

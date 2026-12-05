@@ -25,7 +25,9 @@ Backends
 ``CudaRingBackend``  one VRAM tensor + a 4-slot int64 control block ``ctl = [cursor, n_valid, flag, 0]`` that the tap kernels
                      read on-device (so CUDA graphs replay the right offsets), and a dedicated DMA stream that waits on
                      a step event and copies slabs (<= ``dma_chunk_mib``) into pinned host buffers with
-                     ``cudaMemcpyAsync``.  Completion is polled with ``Event.query()``.  This module contains NO
+                     ``cudaMemcpyAsync`` (R1: whole 16-row pages straight into the registered page arena).  Completion
+                     is observed with ``Event.query()`` after a native ``cudaLaunchHostFunc`` doorbell (R2) wakes the
+                     sink -- no Python polling loop.  This module contains NO
                      ``synchronize`` call anywhere: the decode step path is sync-free by construction (an AST test
                      enforces it across ``serve/``).
 """
@@ -153,8 +155,30 @@ class CpuRingBackend:
             out += self.buf[p * rb:(p + 1) * rb]
         return bytes(out)
 
-    def read_async(self, span: Span, after: Any = None) -> _ReadyRead:
-        return _ReadyRead(self.read_rows(span.start, span.n_rows))
+    def read_async(self, span: Span, after: Any = None, direct: Any = None) -> _ReadyRead:
+        """``direct`` (R1): ``[(row_off, n_rows, dst_buffer), ...]`` rows that land straight in pooled page buffers.
+        Those rows are *not* placed in the returned slab -- it keeps the poison pattern there, so any consumer that
+        read a direct row from the slab would surface poison (the tests rely on it)."""
+        data = self.read_rows(span.start, span.n_rows)
+        if not direct:
+            return _ReadyRead(data)
+        rb = self.row_bytes
+        out = bytearray(data)
+        pat = self._poison.to_bytes(2, "little") * self.row_u16
+        for row_off, n_rows, dst in direct:
+            if row_off < 0 or n_rows < 1 or row_off + n_rows > span.n_rows:
+                raise RingStateError("direct page outside the read span")
+            mv = memoryview(dst).cast("B")
+            if len(mv) != n_rows * rb:
+                raise RingStateError("direct page buffer size mismatch")
+            mv[:] = data[row_off * rb:(row_off + n_rows) * rb]
+            mv.release()
+            out[row_off * rb:(row_off + n_rows) * rb] = pat * n_rows
+        return _ReadyRead(bytes(out))
+
+    def attach_doorbell(self, doorbell: Any) -> bool:
+        """Host reads complete at issue time: nothing to notify, the sink only waits for submits."""
+        return True
 
 
 # ======================================================================================================= watermark ring
@@ -254,9 +278,12 @@ class StagingRing:
             raise RingStateError("use read_async() with a device backend")
         return self.backend.read_rows(span.start, span.n_rows)
 
-    def read_async(self, span: Span, after: Any = None) -> AsyncRead:
-        """Start copying ``span`` out of the ring (guarded).  The data must be consumed (``take``) before ``release``."""
+    def read_async(self, span: Span, after: Any = None, direct: Any = None) -> AsyncRead:
+        """Start copying ``span`` out of the ring (guarded).  The data must be consumed (``take``) before ``release``.
+        ``direct`` (R1) routes whole 16-row pages straight into pooled page buffers (see the backends)."""
         self.check_readable(span)
+        if direct:
+            return self.backend.read_async(span, after, direct=direct)
         return self.backend.read_async(span, after)
 
     def release(self, upto_wp: int) -> None:
@@ -317,8 +344,10 @@ class CudaRingBackend:
     spans, so unwritten memory is unreachable.  The control block ``ctl`` (int64[4] = ``[cursor, n_valid, violation, 0]``) is the only
     zero-initialised allocation."""
 
-    def __init__(self, capacity_rows: int, row_u16: int, device: str = "cuda", dma_chunk_mib: int = 64, n_slabs: int = 16) -> None:
+    def __init__(self, capacity_rows: int, row_u16: int, device: str = "cuda", dma_chunk_mib: int = 64, n_slabs: int = 16,
+                 *, side_stream_taps: bool = False, side_stream_eager: bool = False) -> None:
         import torch  # lazy: serve/ must import on machines without torch
+        from .native import cudart
 
         self.torch = torch
         self.capacity_rows = int(capacity_rows)
@@ -340,11 +369,22 @@ class CudaRingBackend:
         self._ctl_views = [memoryview(h.numpy()) for h in self._ctl_host]
         self._ctl_input = self.ctl[:2]
         self._ctl_valid = self.ctl[1:2]
+        self._ctl_flag = self.ctl[2:3]
         self._ctl_i = 0
+        self._rt = cudart()                    # ctypes CUDA runtime (R1 direct DMA / R2 doorbell); None -> legacy only
+        self._doorbell: Any = None
+        self.doorbell_attached = False
+        # R4: side ("tap") stream for CUDA-graph fork/join of tap kernels (see kernels.TapLauncher)
+        self.tap_stream = torch.cuda.Stream(device=self.device) if side_stream_taps else None
+        self.side_stream_eager = bool(side_stream_eager)
+        self._fork_ev = torch.cuda.Event() if side_stream_taps else None
+        self._join_ev = torch.cuda.Event() if side_stream_taps else None
+        self._tap_pending = False
 
     # -- control block ----------------------------------------------------------------------------------------------
     def begin_step(self, span: Span, n_valid: int) -> None:
         """Stream-ordered (no host sync): publish ``[cursor, n_valid]`` to the device before the step's kernels."""
+        self.join_taps()                       # R4: a forked tap must never observe the next step's control block
         i = self._ctl_i % len(self._ctl_host)
         self._ctl_i += 1
         struct.pack_into("<qq", self._ctl_views[i], 0, span.start, n_valid)
@@ -352,11 +392,63 @@ class CudaRingBackend:
 
     def end_step(self) -> Any:
         """Stream-ordered: zero ``n_valid`` (so later dummy/warm-up forwards write nothing into rows the DMA stream may
-        still be reading), then record the step-completion event on the *current* (compute) stream."""
+        still be reading), then record the step-completion event on the *current* (compute) stream.  With R4 the last
+        side-stream tap is joined back first, so the DMA read event is ordered after every tap write (and every
+        ``ctl[2]`` violation store) of the step."""
+        self.join_taps()
         self._ctl_valid.zero_()
         ev = self.torch.cuda.Event()
         ev.record()
         return ev
+
+    # -- R4 fork / join -------------------------------------------------------------------------------------------------
+    def fork_tap(self, fn: Any, sources: tuple) -> None:
+        """Run ``fn`` (tap launches) on the side stream behind an event recorded on the current stream (capturable).
+        The caller joins it back with :meth:`join_taps` before anything may overwrite ``sources`` or the ring/ctl."""
+        torch = self.torch
+        main = torch.cuda.current_stream(self.device)
+        self._fork_ev.record(main)
+        self.tap_stream.wait_event(self._fork_ev)
+        with torch.cuda.stream(self.tap_stream):
+            fn()
+        self._join_ev.record(self.tap_stream)
+        for t in sources:
+            if t is not None and getattr(t, "is_cuda", False):
+                t.record_stream(self.tap_stream)        # caching allocator: never recycle a source the side tap still reads
+        self._tap_pending = True
+
+    def join_taps(self) -> None:
+        if self._tap_pending:
+            self.torch.cuda.current_stream(self.device).wait_event(self._join_ev)
+            self._tap_pending = False
+
+    def fork_allowed(self) -> bool:
+        """Fork only inside CUDA-graph capture (replay pays no Python) unless eager forking was requested."""
+        if self.tap_stream is None:
+            return False
+        return self.side_stream_eager or bool(self.torch.cuda.is_current_stream_capturing())
+
+    def mark_violation(self) -> None:
+        """Stream-ordered ``ctl[2] = 1`` (same flag the kernels raise on ``n_valid > n_max``)."""
+        self._ctl_flag.fill_(1)
+
+    # -- R2 doorbell ----------------------------------------------------------------------------------------------------
+    def attach_doorbell(self, doorbell: Any) -> bool:
+        """Every DMA batch ends with ``cudaLaunchHostFunc(dma_stream, sem_post, sem)``: a native callback (no GIL, no
+        CUDA API) that wakes the sink.  ``False`` (legacy timed wait) if the runtime or a native doorbell is missing."""
+        if self._rt is None or doorbell is None or not getattr(doorbell, "native", False):
+            self._doorbell, self.doorbell_attached = None, False
+            return False
+        self._doorbell, self.doorbell_attached = doorbell, True
+        return True
+
+    def _ring_doorbell_after_dma(self) -> None:
+        db = self._doorbell
+        if db is None:
+            return
+        rc = self._rt.launch_host_func(self.dma_stream.cuda_stream, db.post_fn, db.sem_ptr)
+        if rc:                                          # never fatal: the sink just falls back to bounded timed waits
+            self._doorbell, self.doorbell_attached = None, False
 
     # -- DMA ----------------------------------------------------------------------------------------------------------
     def _take_slab(self) -> Optional[int]:
@@ -367,7 +459,19 @@ class CudaRingBackend:
         with self._slab_lock:
             self._free.append(i)
 
-    def read_async(self, span: Span, after: Any = None) -> _CudaRead:
+    def _d2h_rows(self, dst: int, row0: int, n_rows: int, stream: int) -> None:
+        """``cudaMemcpyAsync`` of ring rows ``[row0, row0+n_rows)`` (watermark coords, wrap-aware) to host ``dst``."""
+        rb = self.row_bytes
+        base = self.buf.data_ptr()
+        p0 = row0 % self.capacity_rows
+        first = min(n_rows, self.capacity_rows - p0)
+        rc = self._rt.memcpy_d2h_async(dst, base + p0 * rb, first * rb, stream)
+        if not rc and first < n_rows:
+            rc = self._rt.memcpy_d2h_async(dst + first * rb, base, (n_rows - first) * rb, stream)
+        if rc:
+            raise RingStateError(f"cudaMemcpyAsync failed with CUDA error {rc}")
+
+    def read_async(self, span: Span, after: Any = None, direct: Any = None) -> _CudaRead:
         if span.n_rows > self.chunk_rows:
             raise RingStateError(f"span of {span.n_rows} rows exceeds the DMA chunk of {self.chunk_rows}: split it first")
         slab = self._take_slab()
@@ -377,12 +481,35 @@ class CudaRingBackend:
         with torch.cuda.stream(self.dma_stream):
             if after is not None:
                 self.dma_stream.wait_event(after)                # device-side wait, no host block
-            p0 = span.start % self.capacity_rows
-            first = min(span.n_rows, self.capacity_rows - p0)
-            dst = self._slabs[slab]
-            dst[:first].copy_(self.buf[p0:p0 + first], non_blocking=True)                      # cudaMemcpyAsync
-            if first < span.n_rows:
-                dst[first:span.n_rows].copy_(self.buf[:span.n_rows - first], non_blocking=True)
+            if direct:
+                # R1: whole pages go straight into the registered page arena; only the complement goes to the slab.
+                if self._rt is None:
+                    raise RingStateError("direct page DMA needs the CUDA runtime bindings")
+                stream = self.dma_stream.cuda_stream
+                rb = self.row_bytes
+                slab_ptr = self._slabs[slab].data_ptr()
+                cur = 0
+                try:
+                    for row_off, n_rows, dst in sorted(direct, key=lambda d: d[0]):
+                        if row_off < cur or row_off + n_rows > span.n_rows:
+                            raise RingStateError("direct pages overlap or leave the read span")
+                        if row_off > cur:
+                            self._d2h_rows(slab_ptr + cur * rb, span.start + cur, row_off - cur, stream)
+                        self._d2h_rows(int(dst.ctypes.data), span.start + row_off, n_rows, stream)
+                        cur = row_off + n_rows
+                    if cur < span.n_rows:
+                        self._d2h_rows(slab_ptr + cur * rb, span.start + cur, span.n_rows - cur, stream)
+                except BaseException:
+                    self._free_slab(slab)
+                    raise
+            else:
+                p0 = span.start % self.capacity_rows
+                first = min(span.n_rows, self.capacity_rows - p0)
+                dst = self._slabs[slab]
+                dst[:first].copy_(self.buf[p0:p0 + first], non_blocking=True)                      # cudaMemcpyAsync
+                if first < span.n_rows:
+                    dst[first:span.n_rows].copy_(self.buf[:span.n_rows - first], non_blocking=True)
             done = torch.cuda.Event()
             done.record(self.dma_stream)
+            self._ring_doorbell_after_dma()
         return _CudaRead(self, slab, span.n_rows * self.row_bytes, done)

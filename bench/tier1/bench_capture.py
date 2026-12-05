@@ -58,7 +58,14 @@ def read_model_dims(model_dir: str):
         return ModelDims.from_hf_config(json.load(f), name=os.path.basename(os.path.normpath(model_dir)))
 
 
-def capture_config_for(mode: str, ring_mib: int, max_batched_tokens: int, include_h_mid: bool = True):
+def capture_config_for(
+    mode: str,
+    ring_mib: int,
+    max_batched_tokens: int,
+    include_h_mid: bool = True,
+    enforce_tier_ring_cap: bool = True,
+    capture_act: bool = True,
+):
     from fpn_serve.capture.ports import CaptureTier
     from fpn_serve.capture.session import CaptureConfig
 
@@ -67,10 +74,23 @@ def capture_config_for(mode: str, ring_mib: int, max_batched_tokens: int, includ
         "stream_full_no_kv_act": CaptureTier.FULL_NO_KV_ACT,
         "stream_tier_b": CaptureTier.TIER_B,
     }[mode]
-    return CaptureConfig(tier=tier, include_h_mid=include_h_mid, ring_mib=ring_mib, max_batched_tokens=max_batched_tokens)
+    return CaptureConfig(
+        tier=tier,
+        include_h_mid=include_h_mid,
+        capture_act=capture_act,
+        ring_mib=ring_mib,
+        max_batched_tokens=max_batched_tokens,
+        enforce_tier_ring_cap=enforce_tier_ring_cap,
+    )
 
 
-def sizing_plan(dims, ring_mib: int, modes: list[str], include_h_mid: bool = True) -> dict[str, Any]:
+def sizing_plan(
+    dims,
+    ring_mib: int,
+    modes: list[str],
+    include_h_mid: bool = True,
+    enforce_tier_ring_cap: bool = True,
+) -> dict[str, Any]:
     """Per stream mode: bytes/token, ring rows, legal ``max_num_batched_tokens`` (multiple of 16, <= rows)."""
     from fpn_serve.capture.ports import CaptureLayout
 
@@ -78,7 +98,12 @@ def sizing_plan(dims, ring_mib: int, modes: list[str], include_h_mid: bool = Tru
     for m in modes:
         if m not in GATE_RING_MIB:
             continue
-        cfg = capture_config_for(m, ring_mib, 16, include_h_mid)
+        cap_act = (dims.moe is None) and (m != "stream_tier_b")
+        cfg = capture_config_for(
+            m, ring_mib, 16, include_h_mid,
+            enforce_tier_ring_cap=enforce_tier_ring_cap,
+            capture_act=cap_act,
+        )
         lay = CaptureLayout.build(dims, cfg.options())
         rows = (cfg.ring_cap_mib() << 20) // lay.stride_bytes
         plan[m] = dict(payload_bytes_per_token=lay.payload_bytes_per_token, stride_bytes=lay.stride_bytes,
@@ -162,7 +187,7 @@ def summarize(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def machine_info() -> dict[str, Any]:
+def machine_info(git_commit: str = "") -> dict[str, Any]:
     info: dict[str, Any] = dict(host=platform.node(), platform=platform.platform(), python=platform.python_version())
     try:
         import torch
@@ -179,10 +204,13 @@ def machine_info() -> dict[str, Any]:
         info["vllm"] = version("vllm")
     except Exception:                                   # noqa: BLE001
         info["vllm"] = None
-    try:
-        info["git_sha"] = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    except Exception:                                   # noqa: BLE001
-        info["git_sha"] = None
+    if git_commit:
+        info["git_sha"] = git_commit
+    else:
+        try:
+            info["git_sha"] = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        except Exception:                                   # noqa: BLE001
+            info["git_sha"] = None
     return info
 
 
@@ -236,15 +264,27 @@ def _worker(a: argparse.Namespace) -> dict[str, Any]:
 
         budget = ResourceBudget.preset(a.budget_profile)
         store_cap_mib = int(a.store_gib * 1024) if a.store_gib > 0 else int(budget.host_ram_limit_gib * 1024 * 0.35)
-        cfg = capture_config_for(mode, a.ring_mib, a.max_batched_tokens, not a.no_h_mid)
+        dims_w = read_model_dims(a.model)
+        cfg = capture_config_for(
+            mode, a.ring_mib, a.max_batched_tokens, not a.no_h_mid,
+            enforce_tier_ring_cap=not a.no_tier_ring_cap,
+            capture_act=(dims_w.moe is None) and (mode != "stream_tier_b"),
+        )
         cfg = dataclasses.replace(cfg, page_store_mib=store_cap_mib)
         cp.configure_capture(cfg)
-    llm = LLM(
+    llm_kw: dict[str, Any] = dict(
         model=os.path.expanduser(a.model), load_format="fpn_capture" if stream else "auto", skip_tokenizer_init=True,
         dtype="bfloat16", enforce_eager=False, gpu_memory_utilization=a.gpu_mem_util,
         max_model_len=max(ctxs) + a.n_new + 16, max_num_seqs=max(batches), max_num_batched_tokens=a.max_batched_tokens,
         enable_prefix_caching=False, seed=0,
     )
+    if a.r32_cudagraph:
+        llm_kw["compilation_config"] = {
+            "mode": 3, "backend": "eager", "custom_ops": ["all"], "cudagraph_mode": "FULL_AND_PIECEWISE",
+        }
+    if a.quantization:
+        llm_kw["quantization"] = a.quantization
+    llm = LLM(**llm_kw)
     if stream:
         llm.collective_rpc(cp.install_runner)
         sess = cp.get_session()
@@ -352,7 +392,7 @@ def _worker(a: argparse.Namespace) -> dict[str, Any]:
                               runs_total_s=[round(x, 4) for x in t_tot])
     res = dict(mode=mode, ring_mib=round(ring_mib, 3), payload_bytes_per_token=bytes_per_tok, cells=cells)
     if sess is not None:
-        res["verify_payload_hash"] = bool(sess.store.verify_payload_hash)
+        res["verify_payload_hash"] = bool(getattr(sess.store, "verify_payload_hash", getattr(sess.store, "_verify_payload_hash", False)))
         res["sink_stats"] = dict(sess.sink.stats)
         res["store_stats"] = dict(sess.store.stats)
         res["ring_overflow_events"] = sess.ring.overflow_events
@@ -373,6 +413,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--ring-mib", type=int, default=320)
     ap.add_argument("--max-batched-tokens", type=int, default=0, help="0 = largest value legal for every requested stream mode")
     ap.add_argument("--no-h-mid", action="store_true", help="Tier B without h_mid (reproduces the memo's (L+1)*d*2 bytes/token)")
+    ap.add_argument("--no-tier-ring-cap", action="store_true", help="Allow ring_mib > 128 MiB on datacenter 80 GB+ GPUs")
+    ap.add_argument("--r32-cudagraph", action="store_true", help="Preserve R32 numerics with FULL_AND_PIECEWISE CUDA graphs (backend=eager)")
+    ap.add_argument("--quantization", default="", help="Optional vLLM quantization mode (e.g. fp8)")
     ap.add_argument("--gpu-mem-util", type=float, default=None)
     ap.add_argument("--budget-profile", default="4070ti_super_16gb", help="ResourceBudget preset (host-RAM cap for the page store)")
     ap.add_argument("--store-gib", type=float, default=0.0, help="page-store cap in GiB (0 = 35%% of the budget's host RAM)")
@@ -380,6 +423,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="auto: keep full traces when they fit the store cap, else count-only (pages addressed + counted, "
                          "bytes dropped; needs disk spill to retain, not implemented)")
     ap.add_argument("--out", default="")
+    ap.add_argument("--git-commit", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--mode", choices=MODES, help=argparse.SUPPRESS)       # internal: run one mode in this process
     a = ap.parse_args(argv)
@@ -395,7 +439,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if bad:
         ap.error(f"unknown modes {bad}")
     dims = read_model_dims(a.model)
-    plan = sizing_plan(dims, a.ring_mib, modes, not a.no_h_mid)
+    plan = sizing_plan(dims, a.ring_mib, modes, not a.no_h_mid, enforce_tier_ring_cap=not a.no_tier_ring_cap)
     legal = min((p["max_batched_tokens"] for p in plan.values()), default=2048)
     if legal < 16:
         ap.error("ring cannot hold two 16-token steps")
@@ -409,7 +453,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if a.mode:
         _worker(a)
         return 0
-    header = dict(batch=a.batch, ctx=a.ctx, gpu_memory_utilization=a.gpu_mem_util, model=dims.name, dims=dims.__dict__ | {"moe": None}, max_batched_tokens=a.max_batched_tokens, plan=plan)
+    header = dict(
+        batch=a.batch, ctx=a.ctx, gpu_memory_utilization=a.gpu_mem_util, model=dims.name,
+        dims=dataclasses.asdict(dims), max_batched_tokens=a.max_batched_tokens,
+        r32_cudagraph=bool(a.r32_cudagraph), quantization=a.quantization or None, plan=plan,
+    )
     if a.dry_run:
         print(json.dumps(header, indent=1, default=str))
         return 0
@@ -423,6 +471,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                "--budget-profile", a.budget_profile, "--store-gib", str(a.store_gib), "--retention", a.retention]
         if a.no_h_mid:
             cmd.append("--no-h-mid")
+        if a.no_tier_ring_cap:
+            cmd.append("--no-tier-ring-cap")
+        if a.r32_cudagraph:
+            cmd.append("--r32-cudagraph")
+        if a.quantization:
+            cmd.extend(["--quantization", a.quantization])
         cmds[m] = cmd
         print(f"[bench] {m}: {' '.join(cmd)}", flush=True)
         p = subprocess.run(cmd, capture_output=True, text=True)
@@ -431,7 +485,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             sys.stderr.write(p.stdout[-4000:] + p.stderr[-4000:])
             raise SystemExit(f"mode {m} failed (rc={p.returncode})")
         results[m] = json.loads(lines[-1].split("BENCH_RESULT_JSON:", 1)[1])
-    report = dict(header, machine=machine_info(), commands=cmds, results=results, summary=summarize(results))
+    report = dict(header, machine=machine_info(a.git_commit.strip()), commands=cmds, results=results, summary=summarize(results))
     print(json.dumps(report["summary"], indent=1), flush=True)
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)

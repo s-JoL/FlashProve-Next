@@ -25,7 +25,7 @@ for p in (ROOT, os.path.join(ROOT, "verifier", "python")):
 
 import numpy as np  # noqa: E402
 
-from flashprove_next.field import P  # noqa: E402
+from prover.fpn_prover.backend.field import P  # noqa: E402
 from prover.fpn_prover.backend import cuda_engine as CE  # noqa: E402
 from prover.fpn_prover.backend import folded_pcs as pcs  # noqa: E402
 from prover.fpn_prover.backend import zk_lookup as ZL  # noqa: E402

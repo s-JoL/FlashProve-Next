@@ -20,7 +20,7 @@ All integers are **little-endian**. `u8/u16/u32/u64` are unsigned integers of th
 
 ## 1. Field Encodings
 
-`P = 2^64 − 2^32 + 1` (Goldilocks). `E = F_p[u]/(u^3 − 2)` (the cubic extension used by `flashprove_next/field.py`; limb 0 is the constant term).
+`P = 2^64 − 2^32 + 1` (Goldilocks). `E = F_p[u]/(u^3 − 2)` (the cubic extension used by `prover/fpn_prover/backend/field.py`; limb 0 is the constant term).
 
 | Type | Size | Encoding | Canonical iff |
 |---|---|---|---|
@@ -56,7 +56,7 @@ BLAKE2b exactly as RFC 7693, with the full 64-byte parameter block: `digest_leng
 
 ## 3. Poseidon2 (Goldilocks, width 12)
 
-Bit-exact with `flashprove_next/poseidon2.py` (Plonky3 `p3_goldilocks` width-12 instance): `t = 12`, S-box `x^7`, `R_F = 8` (4 initial + 4 final full rounds), `R_P = 22`; external layer `M_E = circ(2·M4, M4, M4)` with `M4 = circ(2, 3, 1, 1)` applied once before round 0 and after every full round; internal layer `M_I = J + diag(DIAG)`; round constants `RC_INITIAL`, `RC_INTERNAL` (added to lane 0 only), `RC_FINAL`. Constants are reproduced verbatim in both implementations and pinned by the `poseidon2_permute` golden vectors.
+Bit-exact with `prover/fpn_prover/backend/poseidon2.py` (Plonky3 `p3_goldilocks` width-12 instance): `t = 12`, S-box `x^7`, `R_F = 8` (4 initial + 4 final full rounds), `R_P = 22`; external layer `M_E = circ(2·M4, M4, M4)` with `M4 = circ(2, 3, 1, 1)` applied once before round 0 and after every full round; internal layer `M_I = J + diag(DIAG)`; round constants `RC_INITIAL`, `RC_INTERNAL` (added to lane 0 only), `RC_FINAL`. Constants are reproduced verbatim in both implementations and pinned by the `poseidon2_permute` golden vectors.
 
 - `compress(l, r)`: state `= l[0..4] ‖ r[0..4] ‖ 0 ‖ 0 ‖ 0 ‖ 1` (lane 11 = `TAG_NODE = 1`); output lanes `0..4`.
 - `sponge_blocks(blocks, dom)`: lanes 10 = `dom mod P`, 11 = `TAG_SPONGE = 2`, all others 0; for each 8-element block add it into lanes `0..8` and permute; output lanes `0..4` (`poseidon2.py::sponge`).
@@ -129,7 +129,7 @@ Registered profiles:
 | Name | Tier | Relation | `C_p` | Status |
 |---|---|---|---|---|
 | `fpn2-harness-sq-n4` | `REDUCED` (0) | 1 | 2048 | Verifiable now; requires `--allow-reduced-security` (§7) |
-| `fpn2-llm-std-v1` | `STANDARD` (1) | 2 | 8 388 608 | End-to-end folded Relation 2 (§6): verified with `--circuit-desc` (self-contained `CircuitDesc`, pinned `--circuit-root` & `--stmt-digest`, `queries >= 72`); without `--circuit-desc`, rejects with `E_BACKEND_UNAVAILABLE` |
+| `fpn2-llm-std-v1` | `STANDARD` (1) | 2 | 8 388 608 | End-to-end folded Relation 2 (§6): verified with `--circuit-desc` (self-contained `CircuitDesc`, pinned `--circuit-root` & `--stmt-digest`, descriptor-version query floor); without `--circuit-desc`, rejects with `E_BACKEND_UNAVAILABLE` |
 | `fpn2-folded-gkr-v1` | `STANDARD` (1) | 3 | 163 840 | End-to-end: ZK-masked FracLogUp-GKR + fused two-round folded ZK-Basefold (§5.4); `n_vars = 12`, `sc_degree = 3`, `n_queries = 72`; id `e238db30…e986` |
 | `fpn2-folded-gkr-n8` | `REDUCED` (0) | 3 | 6 144 | Same relation at `n_vars = 8`, `n_queries = 2` (carries most negative golden vectors); id `d7a3d169…c147` |
 | `fpn2-folded-air-v1` | `STANDARD` (1) | 4 | 262 144 | End-to-end Plonkish circuit (§5.5): `n_vars = 14` (512 gate rows / variables), `sc_degree = 3`, `n_queries = 72`; id `f6c6b4ca…0a97` |
@@ -140,7 +140,7 @@ Registered profiles:
 | `fpn2-folded-vec-bound-n16-v1` | `STANDARD` (1) | 6 | 393 216 | Relation 5 with pre-committed activations (§5.7): `n_vars = 16`, `max_hidden = K = 1024`, one `32 × 1024` tile, `sc_degree = 3`, `n_queries = 72`; id `9492aa70…472e` |
 | `fpn2-folded-vec-bound-n22-v1` | `STANDARD` (1) | 6 | 1 048 576 | Same relation at `n_vars = 22`: 64 tiles of `32 × 1024`, `n_queries = 72`; the body (529 120 B) does not fit relation 5's 512 KiB, so `C_p = 1 MiB`; id `83bab0b6…1745` |
 
-**Provisional security bits & PCS regime.** The `fpn2-llm-std-v1` scale bounds, stop-token ids, `security_bits = 100`, and `n_queries = 72` floor (at rate 1/8) use provisional list-decoding / Johnson-regime pricing rather than the unique-decoding bound (`(9/16)^72 ≈ 2^-60`, `(9/16)^100 ≈ 2^-83`; achieving `<= 2^-106` under unique decoding alone at rate 1/8 requires `queries >= 128`, matching the `0.645^168 <= 2^-106` unique-decoding budget of Stage 1 rate 1/4). A full round-by-round analysis of multi-size layer injection under Johnson proximity remains an explicit assumption (`A-PCS-fold`).
+**PCS regime.** The legacy descriptor-v1 STANDARD floor is 72. Query counts 72–127 rely on the provisional Johnson-regime premise `A-PCS-fold`. Descriptor v2 requires 128 queries under STANDARD, which supports the rate-1/8 unique-decoding query budget in [Spec 02 §6.4.1](02-soundness.md#641-round-by-round-soundness-of-multi-size-folding). The profile ID and its registered fields remain the same across descriptor versions.
 
 ### 5.3 Body for `relation_id = 1` (`HARNESS_SQ_SUMCHECK`)
 
@@ -697,10 +697,8 @@ Parameters, derived values and geometry are §5.6.1's (`n`, `Q`, `K`, `R = 32`, 
 `weight_root` differs → `E_CIRCUIT_PINNED`; `x_root` differs → `E_X_ROOT_PINNED`. `weight_root` is a pure function of
 `(n, K, W)`; its relation to `SetupCertificate.weight_commitment_root` (the model-wide tile Merkle root) is established by the
 surrounding protocol (tile openings), not by this container. `x_root` is **not** deterministic: it commits `X` plus fresh
-uniform blinding, is computed by `commit_x` BEFORE the external seed, and `precommit_x_root` binds it into `C_pre` as
-`C_pre = B256_{FPN2-CPRE-v1}(setup_id ‖ trace_slot ‖ |resp| ‖ resp ‖ |policy'| ‖ policy')` with
-`policy' = "FPN2-XROOT-v1" ‖ x_root ‖ policy` (domain-tagged so it never aliases a `trace_payload_root`;
-with no trace payload `trace_slot = B256_{FPN2-XROOT-TPR}(x_root)`). The only activation-derived byte string that
+uniform blinding, is computed by `commit_x` BEFORE the external seed, and the caller must bind it into its
+pre-challenge commitment before the seed is drawn; this container does not check that binding. The only activation-derived byte string that
 leaves the prover before the challenge is the 32-byte hiding root: **0 bytes of plaintext activations**.
 
 #### 5.7.2 Committed vectors
@@ -873,11 +871,48 @@ For `relation_id = 6` checks 11–12 use the §5.7.6 layout and checks 13–17 a
 | 16 | `y == FINAL · W̃(θ, r_1, r')` | `E_FINAL` |
 | 17 | per query: `F`, `C` and `X_com` layer-0 Merkle paths, folded-layer paths, fold consistency | `E_MERKLE` / `E_FOLD` |
 
-For `relation_id = 2` (`LLM_INFERENCE_V2`, verified via `fpn-verify --circuit-desc <desc.bin> --circuit-root <hex64> --stmt-digest <hex64>` or `--stmt-file <path>`), the body layout is determined by the canonical public `CircuitDesc` binary (`magic = "FPN2DESC"`, `version = 1`, `circuit_desc_root = BLAKE2b-256(person="FPN2-CDESC-v2", raw_desc)`), with container body `circuit_root (32 B) ‖ stmt_digest (32 B) ‖ group_roots (32·G B) ‖ GKR_batches ‖ Sumchecks ‖ multi_pcs_proof` followed by all-zero padding to exact `C_p = 8,388,608 B` (`fpn2-llm-std-v1`). Pins are checked before decoding `raw_desc`, all descriptor indices/alignments/non-overlap bounds are validated before evaluation, only linear GKR numerator tags `0`/`1` are accepted, `STANDARD` tier requires `queries >= 72`, and each GKR batch uses `m_mask >= 2` slots (`m_mask - 1` cancelling pairs plus one independent zero-numerator denominator-blinder pair `(0, d_L)` / `(0, d_R)`). Checks 13–17 replace 13–15:
+For `relation_id = 2` (`LLM_INFERENCE_V2`), the pinned public `CircuitDesc` determines the body layout. The body is `circuit_root[32] ‖ stmt_digest[32] ‖ group_roots[32·G] ‖ GKR_batches ‖ Sumchecks ‖ multi_pcs_proof` followed by zero bytes to exactly `C_p = 8,388,608` including the FPN2 header. The descriptor digest is BLAKE2b-256 with the 16-byte personalization `FPN2-CDESC-v2` followed by three zero bytes. The statement-file digest uses `FPN2-STMT-v2` followed by four zero bytes. Both versions use these same digest domains.
+
+**Descriptor bytes.** Integers are unsigned little-endian except for the signed two's-complement view shift. Each descriptor begins with the eight ASCII bytes `FPN2DESC`, version u16 (`DESC_VERSION = 1` or `DESC_VERSION_V2 = 2`), `n_max` u8, `queries` u16, `G` u16 and `G` group sizes u8. The PCS requires even `n_max` in 8–28, even group sizes in 8–`n_max`, 1–128 groups, 1–4096 queries, and `tail = 16·ceil((4·queries+16)/16) < 2^n_g` for each group.
+
+* Version 1 has no phase bytes and implies the single phase `(G, 0)` with `n_public_vals = 0, n_public_seqs = 0`.
+* Version 2 immediately appends `n_phases` u8 (1–64), exactly that many `PhaseDesc` records (each `n_groups` u16 followed by `n_challenges` u16, 0–4096; group counts sum to `G`), followed by `n_public_vals` u16 (0–4096) and `n_public_seqs` u16 (0–256).
+* Both versions then encode `n_gkr` u16 and the GKR batch records, followed by `n_sc` u16 and the sumcheck records. Trailing descriptor bytes are rejected.
+
+**Canonical public inputs (`FPN2PUB\0`, version 2).** When `n_public_vals > 0` or `n_public_seqs > 0`, the verifier takes a canonical public-input byte buffer beginning with `FPN2PUB\0` (8 bytes), followed by `n_vals` u16 and `n_vals` canonical Goldilocks `Fp` scalars (u64 LE `< P`), then `n_seqs` u16 and `n_seqs` length-prefixed sequences (`len` u32 followed by `len` canonical `Fp` scalars). Exact counts must match `(n_public_vals, n_public_seqs)` (else `E_STMT_PINNED`), trailing bytes reject with `E_LENGTH`, and non-empty public inputs when `n_public_vals == n_public_seqs == 0` reject with `E_STMT_PINNED`.
+
+| Record | Fields in byte order |
+|---|---|
+| Place | group u16, offset u32, bits u8 |
+| View | Place, shift i32, map count u8, that many pairs (tag u8, value u8), fixed count u8, that many pairs (variable u8, bit u8) |
+| GKR batch | height u8, `m_mask` u16, auxiliary Place, view count u32 and Views, block count u32 and Blocks |
+| Block | offset u32, bits u8, table ID u64, column count u8 and ASTs, numerator tag u8 (0 for one, 1 followed by an AST) |
+| Sumcheck | cube variables u8, degree u8, constraint count u32, mask Place, view count u32 and Views, constraint ASTs |
+
+A Place is aligned to its size, lies below the group's reserved tail, and has fewer bits than the group. A View map has one entry per Place bit, with tag 0 for a cube-variable index and tag 1 for a Boolean constant. **ZK descriptor admissibility (version 2):** every View in a version-2 descriptor must have `Place.bits >= 1` and at least one live cube-variable entry (`tag == 0`), rejecting 1-cell and all-Boolean-fixed views with `E_NONCANONICAL` ([Spec 03](03-zero-knowledge.md) §4.8). Fixed entries use valid cube variables and Boolean bits, and the absolute shift is less than the Place size. GKR height is 3–28 and `m_mask` is 2–`2^(height−2)`. Blocks are aligned, pairwise disjoint, and each lies wholly in one half below its reserved mask slots. The auxiliary Place holds at least `2·(height−1)·height + 2·m_mask` cells. Sumchecks allow 1–28 variables and degree 1–16. Their mask Place holds at least `vars·(degree+1)` cells.
+
+| AST tag u8 | Payload |
+|---|---|
+| 0 | canonical Fp3 |
+| 1 | view index u32 |
+| 2 | variable count u8, variable indices u8 (sumcheck only) |
+| 3 | variable count u8 (at most 63), variable indices u8, limit u64, fixed count u8 and fixed pairs as in View |
+| 4 | variable count u8 (at most 63), variable indices u8, scale Fp3, fixed count u8 and fixed pairs as in View |
+| 5, 6, 7 | two ASTs in order (add, subtract, multiply) |
+| 8 | scale Fp3, AST |
+| 9 | phase u8, challenge index u16 (`Challenge(phase, idx)`, version 2 only) |
+| 10 | public scalar index u16 (`Public(idx)`, version 2 only; evaluates to `Fp3(vals[idx], 0, 0)`) |
+| 11 | sequence index u16, phase u8, challenge index u16 (`PublicHorner(seq_idx, phase, ch_idx)`, version 2 only; exact Horner evaluation of `seqs[seq_idx]` at `Challenge(phase, ch_idx)`) |
+
+AST indices are zero-based. Tag 9 requires `phase < n_phases` and `idx < phases[phase].n_challenges`; tag 10 requires `idx < n_public_vals`; tag 11 requires `seq_idx < n_public_seqs`, `phase < n_phases`, and `ch_idx < phases[phase].n_challenges`. AST root depth is zero and depth greater than 64 is rejected. Fp3 fields use three canonical Goldilocks limbs at 8 bytes each.
+
+**Transcript.** Under `LABEL_V2`, absorb the raw header, circuit digest and statement digest in separate byte frames; if `n_public_vals > 0 || n_public_seqs > 0`, absorb the canonical `FPN2PUB\0` public-input bytes in the next byte frame. For each phase in descriptor order, absorb its next `n_groups` roots with a separate byte frame per root, then call `squeeze_fp3` exactly `n_challenges` times. Tag 9 reads the resulting field element. The phase metadata is bound by the circuit digest. Subsequent GKR, sumcheck and PCS framing is the same for both versions. GKR uses `m_mask − 1` cancelling pairs and one independent zero-numerator pair `(0, d_L)` / `(0, d_R)`.
+
+Checks 13–17 replace 13–15:
 
 | # | Check (relation 2, with `--circuit-desc`) | Code |
 |---|---|---|
-| 13 | Pin-before-decode: `expected_circuit_root` == `circuit_desc_root(desc)` == `BODY.circuit_root`, `expected_stmt_digest` == `BODY.stmt_digest`, `--x-root` rejected; descriptor validated and `queries >= 72` under `STANDARD` | `E_CIRCUIT_UNPINNED`, `E_CIRCUIT_PINNED`, `E_STMT_UNPINNED`, `E_STMT_PINNED`, `E_X_ROOT_PINNED`, `E_REDUCED_SECURITY` |
+| 13 | Pin-before-decode: `expected_circuit_root` == `circuit_desc_root(desc)` == `BODY.circuit_root`, `expected_stmt_digest` == `BODY.stmt_digest`, `--x-root` rejected; descriptor validated and `queries >= MIN_STANDARD_QUERIES` (72, version 1) or `queries >= MIN_STANDARD_QUERIES_V2` (128, version 2) under `STANDARD` | `E_CIRCUIT_UNPINNED`, `E_CIRCUIT_PINNED`, `E_STMT_UNPINNED`, `E_STMT_PINNED`, `E_X_ROOT_PINNED`, `E_REDUCED_SECURITY` |
 | 14 | Every batched `multi_gkr` tree: `root_num == 0 && root_den ≠ 0`, masked layer rounds, and leaf MLE equations against committed views, cancelling mask pairs, and independent `(0, d_L)` / `(0, d_R)` denominator blinders | `E_GKR_ROOT` / `E_GKR` |
 | 15 | Every Libra-masked sumcheck cube: round sums and final symbolic `CircuitDesc` AST evaluation | `E_SUMCHECK` |
 | 16 | Batched multi-size `multi_pcs`: Step-A weighted inner-product sumcheck, Libra `L` opening, Step-B single-chain layer-injection Basefold sumcheck and `FINAL` check | `E_SUMCHECK` / `E_FINAL` |

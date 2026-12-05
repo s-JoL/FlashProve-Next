@@ -1,5 +1,5 @@
 // Constants reproduced verbatim from the Plonky3 Goldilocks width-12 Poseidon2 instance
-// (identical to flashprove_next/poseidon2.py; pinned by the poseidon2_permute golden vectors).
+// (identical to prover/fpn_prover/backend/poseidon2.py; pinned by the poseidon2_permute golden vectors).
 pub const DIAG: [u64; 12] = [
     0xfffffffeffffffff,
     0x0000000000000001,

@@ -14,8 +14,8 @@ import tempfile
 import unittest
 import numpy as np
 
-from flashprove_next import gadgets as G
-from flashprove_next import zk_flat as Z
+from prover.fpn_prover.circuit import dsl as G
+from prover.fpn_prover.circuit import dsl as Z
 from prover.fpn_prover.backend import relation2 as R2
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

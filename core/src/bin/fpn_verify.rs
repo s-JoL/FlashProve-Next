@@ -5,17 +5,18 @@
 #![forbid(unsafe_code)]
 
 use fpn_core::profile::{by_name, parse_hex32};
-use fpn_core::relation2::{stmt_digest_bytes, verify_relation2};
+use fpn_core::relation2::{stmt_digest_bytes, verify_relation2_with_public};
 use fpn_core::{verify_bytes, Policy};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: fpn-verify <file> [--allow-reduced-security] [--profile NAME] \
 [--circuit-root|--weight-root HEX64] [--x-root HEX64] [--circuit-desc PATH] \
-[--stmt-digest HEX64 | --stmt-file PATH]";
+[--public-inputs PATH] [--stmt-digest HEX64 | --stmt-file PATH]";
 
 fn main() -> ExitCode {
     let mut file: Option<String> = None;
     let mut desc_path: Option<String> = None;
+    let mut pub_path: Option<String> = None;
     let mut policy = Policy::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -48,6 +49,13 @@ fn main() -> ExitCode {
                 Some(p) => desc_path = Some(p),
                 None => {
                     eprintln!("error: --circuit-desc needs a file path\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--public-inputs" => match args.next() {
+                Some(p) => pub_path = Some(p),
+                None => {
+                    eprintln!("error: --public-inputs needs a file path\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -113,7 +121,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        verify_relation2(&data, &desc, &policy).map(|_| ())
+        let pub_bytes = match pub_path {
+            Some(pp) => match std::fs::read(&pp) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("error: cannot read {pp}: {e}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => Vec::new(),
+        };
+        verify_relation2_with_public(&data, &desc, &pub_bytes, &policy).map(|_| ())
     } else {
         verify_bytes(&data, &policy)
     };

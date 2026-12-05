@@ -35,6 +35,8 @@ def main(argv=None):
     ap.add_argument("--x-root", help="pinned pre-committed activation root of relation 6 (64 hex chars)")
     ap.add_argument("--circuit-desc", dest="circuit_desc",
                     help="canonical binary CircuitDesc for relation 2 (LLM_INFERENCE_V2)")
+    ap.add_argument("--public-inputs", dest="public_inputs", action=_SingleUseStore,
+                    help="canonical binary PublicInputs for relation 2 v2 (LLM_INFERENCE_V2)")
     stmt_grp = ap.add_mutually_exclusive_group()
     stmt_grp.add_argument("--stmt-digest", dest="stmt_digest", action=_SingleUseStore,
                           help="pinned 64-hex statement digest of relation 2 (LLM_INFERENCE_V2)")
@@ -88,6 +90,14 @@ def main(argv=None):
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
+        raw_pub = b""
+        if a.public_inputs is not None:
+            try:
+                with open(a.public_inputs, "rb") as f:
+                    raw_pub = f.read()
+            except OSError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
         try:
             res = verify_relation2(
                 data, desc,
@@ -96,6 +106,7 @@ def main(argv=None):
                 expected_circuit_root=circ,
                 expected_x_root=xroot,
                 expected_stmt_digest=stmt_dig,
+                raw_pub=raw_pub,
             )
         except Reject as r:
             res = r.code

@@ -6,7 +6,7 @@ use fpn_core::blake2b::blake2b;
 use fpn_core::profile::{by_name, HEADER_LEN};
 use fpn_core::relation2::{
     circuit_desc_root, decode_circuit_desc, stmt_digest_bytes, verify_relation2, DESC_MAGIC,
-    DESC_VERSION,
+    DESC_VERSION, DESC_VERSION_V2,
 };
 use fpn_core::verify::{Policy, RejectCode};
 use fpn_core::wire::Fpn2Header;
@@ -122,4 +122,107 @@ fn pin_checked_before_decoding_garbage_descriptor() {
         Err(RejectCode::StmtPinned)
     );
     let _ = blake2b(32, &[0u8; 16], b"x");
+}
+
+#[test]
+fn multiphase_v2_descriptor_hardening() {
+    let make_v2 = |queries: u16, group_ns: &[u8], phases: &[(u16, u16)]| -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(DESC_MAGIC);
+        b.extend_from_slice(&DESC_VERSION_V2.to_le_bytes());
+        b.push(10); // n_max
+        b.extend_from_slice(&queries.to_le_bytes());
+        b.extend_from_slice(&(group_ns.len() as u16).to_le_bytes());
+        b.extend_from_slice(group_ns);
+        b.push(phases.len() as u8);
+        for &(ng, nch) in phases {
+            b.extend_from_slice(&ng.to_le_bytes());
+            b.extend_from_slice(&nch.to_le_bytes());
+        }
+        b.extend_from_slice(&0u16.to_le_bytes()); // n_public_vals
+        b.extend_from_slice(&0u16.to_le_bytes()); // n_public_seqs
+        b
+    };
+
+    // 1. Phase group sum != total n_groups -> E_NONCANONICAL
+    let mut bad_sum = make_v2(128, &[10, 10], &[(1, 1)]);
+    bad_sum.extend_from_slice(&0u16.to_le_bytes());
+    bad_sum.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&bad_sum), Err(RejectCode::NonCanonical));
+
+    // 2. Zero phases -> E_NONCANONICAL
+    let mut zero_ph = make_v2(128, &[10], &[]);
+    zero_ph.extend_from_slice(&0u16.to_le_bytes());
+    zero_ph.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&zero_ph), Err(RejectCode::NonCanonical));
+
+    // 3. Out-of-bounds AstNode::Challenge(phase=1, idx=0) when phase 1 has 0 challenges -> E_NONCANONICAL
+    let mut oob_ch = make_v2(128, &[10, 10], &[(1, 1), (1, 0)]);
+    oob_ch.extend_from_slice(&0u16.to_le_bytes()); // 0 GKR
+    oob_ch.extend_from_slice(&1u16.to_le_bytes()); // 1 sumcheck
+    oob_ch.push(4); // nv=4
+    oob_ch.push(2); // deg=2
+    oob_ch.extend_from_slice(&1u32.to_le_bytes()); // 1 constraint
+    oob_ch.extend_from_slice(&1u16.to_le_bytes()); // mask group 1
+    oob_ch.extend_from_slice(&0u32.to_le_bytes()); // mask off 0
+    oob_ch.push(4); // mask nbits 4
+    oob_ch.extend_from_slice(&0u32.to_le_bytes()); // 0 views
+    oob_ch.push(9); // AstNode::Challenge
+    oob_ch.push(1); // phase 1 (has 0 challenges!)
+    oob_ch.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&oob_ch), Err(RejectCode::NonCanonical));
+
+    // 4. Tag 9 inside v1 descriptor -> E_NONCANONICAL
+    let mut v1_ch = make_raw_desc_base(10, 72, &[10]);
+    v1_ch.extend_from_slice(&0u16.to_le_bytes());
+    v1_ch.extend_from_slice(&1u16.to_le_bytes());
+    v1_ch.push(4);
+    v1_ch.push(2);
+    v1_ch.extend_from_slice(&1u32.to_le_bytes());
+    v1_ch.extend_from_slice(&0u16.to_le_bytes());
+    v1_ch.extend_from_slice(&0u32.to_le_bytes());
+    v1_ch.push(4);
+    v1_ch.extend_from_slice(&0u32.to_le_bytes());
+    v1_ch.push(9);
+    v1_ch.push(0);
+    v1_ch.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&v1_ch), Err(RejectCode::NonCanonical));
+
+    // 5. Out-of-bounds AstNode::Public(0) when n_public_vals == 0 -> E_NONCANONICAL
+    let mut oob_pub = make_v2(128, &[10], &[(1, 1)]);
+    oob_pub.extend_from_slice(&0u16.to_le_bytes());
+    oob_pub.extend_from_slice(&1u16.to_le_bytes());
+    oob_pub.push(4);
+    oob_pub.push(2);
+    oob_pub.extend_from_slice(&1u32.to_le_bytes());
+    oob_pub.extend_from_slice(&0u16.to_le_bytes());
+    oob_pub.extend_from_slice(&0u32.to_le_bytes());
+    oob_pub.push(4);
+    oob_pub.extend_from_slice(&0u32.to_le_bytes());
+    oob_pub.push(10); // AstNode::Public
+    oob_pub.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&oob_pub), Err(RejectCode::NonCanonical));
+
+    // 6. All-Boolean-fixed ViewRef inside v2 descriptor -> E_NONCANONICAL (ZK admissibility guard)
+    let mut bf_v2 = make_v2(128, &[10], &[(1, 0)]);
+    bf_v2.extend_from_slice(&0u16.to_le_bytes()); // 0 GKR
+    bf_v2.extend_from_slice(&1u16.to_le_bytes()); // 1 sumcheck
+    bf_v2.push(2); // nv=2
+    bf_v2.push(2); // deg=2
+    bf_v2.extend_from_slice(&1u32.to_le_bytes()); // 1 constraint
+    bf_v2.extend_from_slice(&0u16.to_le_bytes()); // mask group 0
+    bf_v2.extend_from_slice(&0u32.to_le_bytes()); // mask off 0
+    bf_v2.push(4); // mask nbits 4
+    bf_v2.extend_from_slice(&1u32.to_le_bytes()); // 1 view (Boolean-fixed!)
+    bf_v2.extend_from_slice(&0u16.to_le_bytes()); // view group 0
+    bf_v2.extend_from_slice(&0u32.to_le_bytes()); // view off 0
+    bf_v2.push(1); // view nbits 1
+    bf_v2.extend_from_slice(&0i32.to_le_bytes()); // shift 0
+    bf_v2.push(1); // vlen = 1
+    bf_v2.push(1); // tag = const
+    bf_v2.push(0); // bit = 0 (ALL const -> rejected!)
+    bf_v2.push(0); // 0 fixed
+    bf_v2.push(1); // AstNode::ViewAtom(0)
+    bf_v2.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(decode_circuit_desc(&bf_v2), Err(RejectCode::NonCanonical));
 }

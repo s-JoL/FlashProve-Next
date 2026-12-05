@@ -187,11 +187,12 @@ def main() -> int:
                         if ident not in by_mod and ident not in all_short:
                             errors.append(f"[LEAN-TAG] {rel}:{line_no}: `{ident}` not found in any Lean module")
 
-    pdf_main = ROOT / "paper" / "flashprove-next.pdf"
+    pdf_main = ROOT / "paper" / "main.pdf"
     pdf_docs = ROOT / "docs" / "paper" / "FlashProve-Next.pdf"
-    if pdf_main.exists() and pdf_docs.exists():
-        if pdf_main.read_bytes() != pdf_docs.read_bytes():
-            errors.append("[PDF-SYNC] paper/flashprove-next.pdf != docs/paper/FlashProve-Next.pdf")
+    if not pdf_main.exists() or not pdf_docs.exists():
+        errors.append(f"[PDF-SYNC] missing {pdf_main.relative_to(ROOT)} or {pdf_docs.relative_to(ROOT)}")
+    elif pdf_main.read_bytes() != pdf_docs.read_bytes():
+        errors.append("[PDF-SYNC] paper/main.pdf != docs/paper/FlashProve-Next.pdf")
 
     n_mod, n_decl = check_lean_counts(errors)
     check_ci_shards(errors)

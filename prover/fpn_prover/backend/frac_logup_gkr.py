@@ -10,7 +10,7 @@ any challenge, root_num == 0 and root_den != 0 enforced, raw wire bytes absorbed
 from dataclasses import dataclass
 from hashlib import shake_256
 
-from flashprove_next.field import (
+from .field import (
     ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hsub, lagrange_eval,
 )
 

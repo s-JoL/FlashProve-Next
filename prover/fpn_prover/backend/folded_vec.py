@@ -36,8 +36,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from flashprove_next.field import CPU as X
-from flashprove_next.field import ONE, P, ZERO, hadd, hf, hinv, hmul, hsub, lagrange_eval, rand_field
+from .field import CPU as X
+from .field import ONE, P, ZERO, hadd, hf, hinv, hmul, hsub, lagrange_eval, rand_field
 
 from . import folded_air as FA
 from . import folded_pcs as pcs
@@ -184,44 +184,106 @@ def bf16_words_to_ints(words):
 
 
 # ----------------------------------------------------------------------------- randomness
-def _aes256_ctr_bytes(key32: bytes, nonce16: bytes, nbytes: int) -> bytes:
-    """Fast cryptographic stream via OpenSSL AES-256-CTR (AES-NI ~8 GB/s when `cryptography` is installed),
-    falling back cleanly to BLAKE2b-512 counter mode (zero external dependency)."""
+_ZERO_CHUNK = np.zeros(1 << 20, dtype=np.uint8)
+
+
+_CTR_POOL = None
+
+
+def _ctr_pool():
+    global _CTR_POOL
+    if _CTR_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        import os as _os
+        _CTR_POOL = ThreadPoolExecutor(max_workers=min(8, max(1, _os.cpu_count() or 1)), thread_name_prefix="fpn-ctr")
+    return _CTR_POOL
+
+
+def _aes256_ctr_chunk(key32: bytes, nonce16: bytes, out_slice: np.ndarray) -> None:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    enc = Cipher(algorithms.AES(key32), modes.CTR(nonce16)).encryptor()
+    nbytes = int(out_slice.size)
+    pos = 0
+    zc = _ZERO_CHUNK
+    step = int(zc.size)
+    while pos < nbytes:
+        take = min(step, nbytes - pos)
+        enc.update_into(zc[:take], out_slice[pos:pos + take])
+        pos += take
+    enc.finalize()
+
+
+def _aes256_ctr_into(key32: bytes, nonce16: bytes, out_u8: np.ndarray) -> None:
+    """Zero-copy GIL-releasing OpenSSL AES-256-CTR stream directly into `out_u8` (`uint8` 1D array).
+
+    For buffers >= 16 MiB, splits at 16-byte AES block boundaries across threads using exact 128-bit
+    big-endian CTR counter offsets (100% bit-identical to single-threaded OpenSSL AES-256-CTR)."""
+    nbytes = int(out_u8.size)
+    if nbytes == 0:
+        return
     try:
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        enc = Cipher(algorithms.AES(key32), modes.CTR(nonce16)).encryptor()
-        return enc.update(bytes(nbytes)) + enc.finalize()
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: F401
+        import threading as _th
+        from . import cuda_engine as _CE
+        _rdv = _CE.active_rendezvous()
+        if nbytes >= (16 << 20) and (_rdv is None or _rdv.width <= 1) and not _th.current_thread().name.startswith("fpn-ctr"):
+            pool = _ctr_pool()
+            n_workers = getattr(pool, "_max_workers", 1)
+            if n_workers > 1:
+                # 16-byte-aligned split so each worker's CTR nonce equals base_nonce + (byte_off // 16) mod 2^128
+                chunk = (((nbytes + n_workers - 1) // n_workers) + 15) & ~15
+                base_ctr = int.from_bytes(nonce16, "big")
+                mask128 = (1 << 128) - 1
+                futs = []
+                for start in range(0, nbytes, chunk):
+                    end = min(nbytes, start + chunk)
+                    n_i = ((base_ctr + (start >> 4)) & mask128).to_bytes(16, "big")
+                    futs.append(pool.submit(_aes256_ctr_chunk, key32, n_i, out_u8[start:end]))
+                for f in futs:
+                    f.result()
+                return
+        _aes256_ctr_chunk(key32, nonce16, out_u8)
+        return
     except ImportError:
         import hashlib
-        out = bytearray(nbytes)
         pos = 0
         ctr = 0
         while pos < nbytes:
             blk = hashlib.blake2b(nonce16 + ctr.to_bytes(8, "little"), key=key32, digest_size=64).digest()
             take = min(64, nbytes - pos)
-            out[pos:pos + take] = blk[:take]
+            out_u8[pos:pos + take] = np.frombuffer(blk[:take], dtype=np.uint8)
             pos += take
             ctr += 1
-        return bytes(out)
+
+
+def _aes256_ctr_bytes(key32: bytes, nonce16: bytes, nbytes: int) -> bytes:
+    """Fast cryptographic stream via OpenSSL AES-256-CTR, falling back cleanly to BLAKE2b-512 counter mode."""
+    buf = np.empty(nbytes, dtype=np.uint8)
+    _aes256_ctr_into(key32, nonce16, buf)
+    return buf.tobytes()
 
 
 def _rand_field_from_seed(seed32: bytes, n: int) -> np.ndarray:
-    """Deterministic uniform F_p words derived from a 32-byte ephemeral CSPRNG key via AES-256-CTR
-    with rejection sampling (canonical < P)."""
+    """Deterministic uniform F_p words from a 256-bit key."""
+    out = np.empty(n, dtype="<u8")
+    _rand_field_into(seed32, out)
+    return out
+
+
+def _rand_field_into(seed32: bytes, out: np.ndarray) -> None:
+    """Fill contiguous little-endian words with AES-256-CTR and rejection sampling."""
     if len(seed32) != 32:
         raise ValueError("seed32 must be 32 bytes")
-    nonce0 = b"FPN2-CSPRNG-0000"
-    raw = _aes256_ctr_bytes(seed32, nonce0, 8 * n)
-    out = np.frombuffer(raw, dtype="<u8").copy()
+    _aes256_ctr_into(seed32, b"FPN2-CSPRNG-0000", out.view(np.uint8))
     bad = np.flatnonzero(out >= P)
     ctr = 1
     while len(bad):
         nonce_k = b"FPN2-CSPRNG-" + ctr.to_bytes(4, "little")
-        refill = np.frombuffer(_aes256_ctr_bytes(seed32, nonce_k, 8 * len(bad)), dtype="<u8")
+        refill = np.empty(len(bad), dtype="<u8")
+        _aes256_ctr_into(seed32, nonce_k, refill.view(np.uint8))
         out[bad] = refill
         bad = bad[out[bad] >= P]
         ctr += 1
-    return out
 
 
 def _os_rand_field(n):
@@ -259,10 +321,18 @@ class EphemeralSeedRng:
         self._call = 0
 
     def fp3_array(self, count):
+        out = np.empty((count, 3), dtype="<u8")
+        self.fill_fp3(out)
+        return out
+
+    def fill_fp3(self, out):
         import hashlib
+
+        if out.ndim != 2 or out.shape[1] != 3 or out.dtype != np.dtype("<u8") or not out.flags.c_contiguous:
+            raise ValueError("Expected contiguous (N, 3) little-endian field cells")
         subkey = hashlib.blake2b(self._call.to_bytes(8, "little"), key=self.seed32, digest_size=32).digest()
         self._call += 1
-        return _rand_field_from_seed(subkey, 3 * count).reshape(count, 3)
+        _rand_field_into(subkey, out.reshape(-1))
 
 
 class SecretRng:

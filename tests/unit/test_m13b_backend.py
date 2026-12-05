@@ -19,7 +19,7 @@ for p in (ROOT, os.path.join(ROOT, "verifier", "python")):
 
 import numpy as np  # noqa: E402
 
-from flashprove_next.field import ONE, P, ZERO, hadd, hmul  # noqa: E402
+from prover.fpn_prover.backend.field import ONE, P, ZERO, hadd, hmul  # noqa: E402
 from prover.fpn_prover.backend import cuda_engine as CE  # noqa: E402
 from prover.fpn_prover.backend import folded_pcs as pcs  # noqa: E402
 from prover.fpn_prover.backend import frac_logup_gkr as gkr  # noqa: E402
@@ -146,7 +146,7 @@ class TestRelation3EndToEnd(unittest.TestCase):
 
     def test_last_layer_children_do_not_reveal_multiplicities(self):
         """Regression: with zero-numerator dummies, n_l at the leaf layer equalled eqQ0 - eqQ2 * m~(low)."""
-        from flashprove_next.field import hinv, hsub
+        from prover.fpn_prover.backend.field import hinv, hsub
         rec = {}
         c = prove8(hooks={"record": rec})
         stmt, root, layers, _, _ = ZL._decode(L8, c[64:64 + L8.body_used])

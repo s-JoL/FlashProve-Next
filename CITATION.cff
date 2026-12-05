@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this work, please cite it as below."
 title: "FlashProve-Next: Verifiable Inference for Production LLM APIs"
-version: "1.0.0"
-date-released: "2026-11-25"
+version: "2.0.0"
+date-released: "2026-12-05"
 license: Apache-2.0
 repository-code: "https://github.com/s-JoL/FlashProve-Next"
 url: "https://s-jol.github.io/FlashProve-Next/"
@@ -11,14 +11,17 @@ authors:
     given-names: Liang
     email: sl12160010@gmail.com
 abstract: >-
-  Verifiable inference proofs for closed-weight LLM APIs served in native floating point
-  (bf16/fp8/mxfp4, random sampling, FlashAttention, CUDA Graphs, continuous batching, prefix
-  caching) while hiding model weights, hidden system prompts, hidden chain of thought, intermediate
-  activations, and multi-turn state. Version 1.0.0 includes eleven specifications (specs/01-11),
-  28 Lean 4.29.1 modules (696 axiom-audited declarations, zero sorry, standard axioms only), a
-  zero-dependency Rust FPN2 verifier (fpn-core / fpn-verify) and detached Python reference, a
-  zero-Phase-2 folded ZK-Basefold + FracLogUp-GKR backend evaluated on unsliced Qwen3-0.6B,
-  Qwen3-4B, and live vLLM 0.33 Qwen3-30B-A3B-FP8, and offline laptop CPU verification demos.
+  Verifiable inference proofs for closed-weight LLM APIs served in native floating point and
+  block-quantized formats (bf16, fp8, mxfp4) with unmodified vLLM kernels, FlashAttention, full
+  CUDA graphs, continuous batching, and prefix caching, while masking weights, architecture,
+  hidden system prompts, hidden reasoning, activations, and multi-turn state. Version 2.0.0 runs
+  three checkpoints across two model families (Qwen3 dense BF16, Qwen3 FP8 MoE, and gpt-oss MXFP4
+  MoE) under one unified circuit_root and fixed 8 MiB FPN2 container, spot-checked with a
+  development draw budget and verified in under 0.4 s in Rust and under 0.6 s in WebAssembly (with
+  an offline browser verifier), accompanied by 37 machine-checked Lean 4.29.1 modules (998
+  axiom-audited declarations: 903 for the deployed system, 95 in standalone v2.1 protocol modules)
+  giving conditional soundness and masking reductions. Independent personal research project; not
+  affiliated with or endorsed by Anthropic.
 keywords:
   - verifiable inference
   - zero-knowledge proofs

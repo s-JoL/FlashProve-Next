@@ -1,0 +1,586 @@
+{
+  "export_redaction_note": "Private host alias, container hostname, and local filesystem paths were redacted for public release export; no measured values were modified.",
+  "milestone": "C3",
+  "git_rev": "a5c4b96",
+  "command": "benchmarks/prover/bench_c3_unified_multifamily_rtx6000d.py --only Qwen3-30B-A3B-FP8 --skip-cheats --model-dir gpt-oss-20b=/opt/fpn-models/gpt-oss-20b --out <redacted-path> --merge-into <redacted-path> --save-bundle-dir <redacted-path>",
+  "machine": "rtx6000d-host",
+  "host": "<redacted-host>",
+  "profile": "P256",
+  "unified_circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+  "independent_root_from_envelope": true,
+  "desc_bytes": 7985467,
+  "container_bytes": 8388608,
+  "shared_nonzero_64b_blocks": 0,
+  "families": [
+    {
+      "model": "Qwen3-4B",
+      "kind": "dense",
+      "commit_s": 224.5,
+      "reconcile_s": 225.3,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 0,
+      "value_verified_scalars": 4022468096,
+      "model_id_hex": "f07d0976a4a8425eab52003dfd231af0e68cdb4998b55c54a8b05a76cb275648",
+      "stock_tok_per_s": 936.51,
+      "online_cpre_tok_per_s": 541.55,
+      "retention_pct": 57.83,
+      "online_weights_source": "vllm_resident_zero_copy",
+      "capture_vram_peak_gib": 54.8,
+      "vllm_gpu_memory_utilization": 0.35,
+      "online_weight_cache_gib": null,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": true,
+      "trace_build_s": 3.9,
+      "online_root_equals_offline_full_trace_root": true,
+      "witness_s": 0.1,
+      "prove_s": 50.1,
+      "prover_engine": "python",
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 359.092278406024,
+        "python_ms": 2479.5648120343685,
+        "wasm_ms": 592.9004466161132,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {},
+      "cheats_skipped": true,
+      "prover_vram_peak_gib": 3.65,
+      "peak_rss_gib": 23.72
+    },
+    {
+      "model": "gpt-oss-20b",
+      "kind": "moe",
+      "commit_s": 621.4,
+      "reconcile_s": 599.2,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 768,
+      "value_verified_scalars": 11956805184,
+      "model_id_hex": "7619bbf06a3154c1a3a04d1144d20542d5a86bbdd870e5040ec71257c02b0faa",
+      "stock_tok_per_s": 962.32,
+      "online_cpre_tok_per_s": 572.32,
+      "retention_pct": 59.47,
+      "online_weights_source": "native_checkpoint_stream",
+      "capture_vram_peak_gib": 69.92,
+      "vllm_gpu_memory_utilization": 0.25,
+      "online_weight_cache_gib": 30,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": true,
+      "trace_build_s": 10.0,
+      "online_root_equals_offline_full_trace_root": true,
+      "router_tie_audit": {
+        "moe_sites": 1992,
+        "tie_reconciled_sites": 19,
+        "tie_rate": 0.009538152610441768,
+        "max_delta_logit": 0.00390625,
+        "max_delta_over_rad": 0.01282051282051282,
+        "examples": [
+          {
+            "token": 46,
+            "layer": 0,
+            "certified_ids": [
+              1,
+              8,
+              23,
+              28
+            ],
+            "captured_ids": [
+              1,
+              17,
+              23,
+              28
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 80,
+            "layer": 0,
+            "certified_ids": [
+              1,
+              17,
+              23,
+              28
+            ],
+            "captured_ids": [
+              1,
+              23,
+              28,
+              29
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 62,
+            "layer": 2,
+            "certified_ids": [
+              18,
+              20,
+              25,
+              28
+            ],
+            "captured_ids": [
+              18,
+              20,
+              28,
+              31
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 71,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 80,
+            "layer": 2,
+            "certified_ids": [
+              8,
+              23,
+              25,
+              29
+            ],
+            "captured_ids": [
+              8,
+              25,
+              29,
+              31
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 71,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 2,
+            "layer": 6,
+            "certified_ids": [
+              5,
+              9,
+              24,
+              27
+            ],
+            "captured_ids": [
+              5,
+              9,
+              16,
+              24
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 108,
+            "delta_over_rad": 0.009259259259259259
+          },
+          {
+            "token": 22,
+            "layer": 6,
+            "certified_ids": [
+              2,
+              10,
+              21,
+              23
+            ],
+            "captured_ids": [
+              2,
+              10,
+              15,
+              23
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 95,
+            "delta_over_rad": 0.010526315789473684
+          },
+          {
+            "token": 28,
+            "layer": 15,
+            "certified_ids": [
+              1,
+              2,
+              13,
+              14
+            ],
+            "captured_ids": [
+              2,
+              13,
+              14,
+              28
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 89,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 49,
+            "layer": 16,
+            "certified_ids": [
+              15,
+              16,
+              18,
+              27
+            ],
+            "captured_ids": [
+              15,
+              18,
+              20,
+              27
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 98,
+            "delta_over_rad": 0.0
+          }
+        ]
+      },
+      "witness_s": 50.5,
+      "prove_s": 114.2,
+      "prover_engine": "python",
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 363.87465614825487,
+        "python_ms": 2459.9812934175134,
+        "wasm_ms": 527.0958757027984,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {},
+      "cheats_skipped": true,
+      "prover_vram_peak_gib": 16.41,
+      "peak_rss_gib": 41.6
+    },
+    {
+      "model": "Qwen3-30B-A3B-FP8",
+      "kind": "moe",
+      "commit_s": 970.0,
+      "reconcile_s": 898.3,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 6144,
+      "value_verified_scalars": 30533947392,
+      "model_id_hex": "7a501549ac873ca26b2dd487428b5eef05d29158ec199253c29e681760e5b817",
+      "stock_tok_per_s": 739.34,
+      "online_cpre_tok_per_s": 323.24,
+      "retention_pct": 43.72,
+      "online_weights_source": "vllm_resident_fp8_experts+checkpoint_attention",
+      "capture_vram_peak_gib": 62.91,
+      "vllm_gpu_memory_utilization": 0.45,
+      "online_weight_cache_gib": 16,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": false,
+      "trace_build_s": 11.0,
+      "online_root_equals_offline_full_trace_root": true,
+      "router_tie_audit": {
+        "moe_sites": 4032,
+        "tie_reconciled_sites": 197,
+        "tie_rate": 0.048859126984126984,
+        "max_delta_logit": 0.015625,
+        "max_delta_over_rad": 0.09482758620689655,
+        "examples": [
+          {
+            "token": 29,
+            "layer": 0,
+            "certified_ids": [
+              17,
+              19,
+              40,
+              52,
+              84,
+              100,
+              102,
+              108
+            ],
+            "captured_ids": [
+              17,
+              19,
+              34,
+              40,
+              52,
+              100,
+              102,
+              108
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.0009765625,
+            "rad_at_max_delta": 136,
+            "delta_over_rad": 0.007352941176470588
+          },
+          {
+            "token": 50,
+            "layer": 0,
+            "certified_ids": [
+              2,
+              12,
+              29,
+              62,
+              77,
+              82,
+              97,
+              126
+            ],
+            "captured_ids": [
+              2,
+              12,
+              29,
+              62,
+              67,
+              77,
+              97,
+              126
+            ],
+            "max_delta_int": 4,
+            "max_delta_logit": 0.00390625,
+            "rad_at_max_delta": 169,
+            "delta_over_rad": 0.023668639053254437
+          },
+          {
+            "token": 69,
+            "layer": 0,
+            "certified_ids": [
+              16,
+              47,
+              53,
+              71,
+              89,
+              97,
+              104,
+              111
+            ],
+            "captured_ids": [
+              16,
+              22,
+              53,
+              71,
+              89,
+              97,
+              104,
+              111
+            ],
+            "max_delta_int": 4,
+            "max_delta_logit": 0.00390625,
+            "rad_at_max_delta": 136,
+            "delta_over_rad": 0.029411764705882353
+          },
+          {
+            "token": 82,
+            "layer": 0,
+            "certified_ids": [
+              2,
+              17,
+              63,
+              83,
+              97,
+              104,
+              116,
+              120
+            ],
+            "captured_ids": [
+              2,
+              17,
+              63,
+              83,
+              97,
+              104,
+              111,
+              120
+            ],
+            "max_delta_int": 5,
+            "max_delta_logit": 0.0048828125,
+            "rad_at_max_delta": 149,
+            "delta_over_rad": 0.03355704697986577
+          },
+          {
+            "token": 1,
+            "layer": 1,
+            "certified_ids": [
+              4,
+              34,
+              37,
+              62,
+              76,
+              77,
+              86,
+              107
+            ],
+            "captured_ids": [
+              3,
+              4,
+              34,
+              37,
+              76,
+              77,
+              86,
+              107
+            ],
+            "max_delta_int": 3,
+            "max_delta_logit": 0.005859375,
+            "rad_at_max_delta": 116,
+            "delta_over_rad": 0.02586206896551724
+          },
+          {
+            "token": 64,
+            "layer": 1,
+            "certified_ids": [
+              45,
+              52,
+              76,
+              78,
+              88,
+              95,
+              107,
+              123
+            ],
+            "captured_ids": [
+              45,
+              52,
+              76,
+              78,
+              86,
+              88,
+              107,
+              123
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 130,
+            "delta_over_rad": 0.007692307692307693
+          },
+          {
+            "token": 83,
+            "layer": 1,
+            "certified_ids": [
+              25,
+              45,
+              52,
+              76,
+              78,
+              88,
+              107,
+              123
+            ],
+            "captured_ids": [
+              45,
+              52,
+              76,
+              78,
+              86,
+              88,
+              107,
+              123
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 121,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 22,
+            "layer": 2,
+            "certified_ids": [
+              16,
+              25,
+              40,
+              45,
+              47,
+              82,
+              95,
+              112
+            ],
+            "captured_ids": [
+              16,
+              25,
+              38,
+              40,
+              45,
+              47,
+              95,
+              112
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.0078125,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.013888888888888888
+          }
+        ]
+      },
+      "witness_s": 30.7,
+      "prove_s": 92.8,
+      "prover_engine": "python",
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 366.0443713888526,
+        "python_ms": 2457.2800546884537,
+        "wasm_ms": 596.9389956444502,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {},
+      "cheats_skipped": true,
+      "prover_vram_peak_gib": 5.41,
+      "peak_rss_gib": 38.01
+    }
+  ],
+  "summary": {
+    "n_families": 3,
+    "n_dense": 1,
+    "n_moe": 2,
+    "identical_circuit_root_and_size": true,
+    "all_retention_ge_50pct": false,
+    "all_verifiers_le_3s": true,
+    "all_cheats_rejected": true,
+    "proof_is_8_mib": true,
+    "spot_check_hits_refused": {},
+    "all_spot_check_hits_refused": true
+  }
+}

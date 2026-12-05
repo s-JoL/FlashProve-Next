@@ -655,7 +655,7 @@ class SeededRng:
         self.rng = np.random.default_rng(seed)
 
     def fp3(self):
-        from flashprove_next.field import P
+        from fpn_prover.backend.field import P
         return tuple(int(x) for x in self.rng.integers(0, P, size=3, dtype="uint64"))
 
 

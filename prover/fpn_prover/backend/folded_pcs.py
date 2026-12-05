@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from secrets import randbelow
 
-from flashprove_next.field import ONE, P, ZERO, hadd, hf, hinv, hmul, hsub, lagrange_eval
+from .field import ONE, P, ZERO, hadd, hf, hinv, hmul, hsub, lagrange_eval
 
 from .frac_logup_gkr import Transcript, encode
 

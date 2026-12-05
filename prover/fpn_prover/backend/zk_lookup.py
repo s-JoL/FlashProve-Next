@@ -21,7 +21,7 @@ sumcheck messages are masked too (rank condition: `folded_pcs.require_joint_mask
 """
 import secrets
 
-from flashprove_next.field import ONE, P, ZERO, eq1, hadd, hf, hmul, hsub  # noqa: F401
+from .field import ONE, P, ZERO, eq1, hadd, hf, hmul, hsub  # noqa: F401
 
 from . import folded_pcs as pcs
 from . import frac_logup_gkr as gkr

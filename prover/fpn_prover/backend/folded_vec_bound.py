@@ -7,7 +7,7 @@ proving a privately substituted `(X', Y' = W X')` (relation-5 "case (c)").  Rela
 
   * `X_com` -- a SEPARATE ZK-blinded vector (same geometry / codeword length as `F` and `C`) that commits ONLY the
     activation tile(s) `X` in its data half plus independent uniform blinding everywhere else; its root `x_root` is
-    computed BEFORE any challenge, anchored into `C_pre` (`precommit_x_root`) and PINNED by the verifier;
+    computed BEFORE any challenge, anchored by the caller into its pre-challenge commitment and PINNED by the verifier;
   * `F` (`root_0`) keeps `Y`, the Libra mask `G` and the blinding; the old `X` block of `F` becomes uniform spare
     (it MUST stay random: the batched opening exposes <F + X_com, xw> on that block);
   * the statement is `root_0 || weight_root || x_root || N_s`; all three roots are absorbed before any challenge;
@@ -25,14 +25,13 @@ never from `FPN_TEST_RNG_SEED`.  `engine=None` runs the PCS on the pure-Python r
 `pair_open3`); `engine=CudaEngine()/HostEngine()` runs commitments, batched sumcheck and fold chain on the kernels
 (`pair_open3_engine`); both give identical bytes for the same rng stream.
 """
-import hashlib
 import time
 from dataclasses import dataclass
 
 import numpy as np
 
-from flashprove_next.field import CPU as X
-from flashprove_next.field import P, hadd, hf, hmul, hsub
+from .field import CPU as X
+from .field import P, hadd, hf, hmul, hsub
 
 from . import folded_air as FA
 from . import folded_pcs as pcs
@@ -41,8 +40,6 @@ from .folded_vec import ROWS, ROW_BITS, IP_DEGREE, SecretRng, _os_rand_field, ce
 from .fpn2 import (FOLDED_VEC_BOUND_N16_V1, Fpn2Transcript, enc3, enc3s, header, merkle_path, profile_id)
 
 STMT = 128                  # root_0 || weight_root || x_root || N_s
-_XROOT_TAG = b"FPN2-XROOT-v1"
-_XROOT_TPR_PERSON = b"FPN2-XROOT-TPR\x00\x00"
 
 
 # ----------------------------------------------------------------------------- layout (§5.7.2)
@@ -113,8 +110,8 @@ def build_x_cells_np(layout, Xv, rng):
 def commit_x(layout, Xv, rng=None, engine=None):
     """Commit the activations `X` (B, K) under a fresh ZK-blinded `X_com`; returns the private `XCommitment` whose
     `.root` is `x_root`.  Blinding comes from the OS CSPRNG (`SecretRng`) unless a test passes an explicit `rng`;
-    it never reads `FPN_TEST_RNG_SEED`.  Call BEFORE the external seed is drawn and bind `root` into `C_pre`
-    (`precommit_x_root`)."""
+    it never reads `FPN_TEST_RNG_SEED`.  Call BEFORE the external seed is drawn and bind `root` into the
+    pre-challenge commitment."""
     Xv = np.asarray(Xv, dtype=np.uint64)
     cells = build_x_cells_np(layout, Xv, rng or SecretRng())
     if engine is not None:
@@ -122,22 +119,6 @@ def commit_x(layout, Xv, rng=None, engine=None):
     else:
         com = pcs.zk_commit([tuple(int(v) for v in row) for row in cells])
     return XCommitment(layout, cells, Xv.copy(), com, engine)
-
-
-def precommit_x_root(setup_cert_bytes, x_root, response_tokens, trace_payload_root=None, policy_bytes=b""):
-    """32-byte `C_pre` that binds `x_root` (and so the pre-committed activations) with ZERO bytes of plaintext
-    activation disclosure: the only activation-derived input is the 32-byte hiding commitment.
-
-    `x_root` is domain-tagged (`FPN2-XROOT-v1`) inside the policy bytes, so it can never alias a
-    `trace_payload_root`; without a trace payload root the slot is `B256_{FPN2-XROOT-TPR}(x_root)`.  `C_pre`
-    changes iff the setup, the trace root, the response, the policy or `x_root` changes."""
-    if type(x_root) is not bytes or len(x_root) != 32:
-        raise ValueError("x_root must be the 32-byte root of commit_x(...)")
-    if trace_payload_root is None:
-        trace_payload_root = hashlib.blake2b(x_root, digest_size=32, person=_XROOT_TPR_PERSON).digest()
-    from ..runtime.pipeline import precommit_request
-    return precommit_request(setup_cert_bytes, trace_payload_root, response_tokens,
-                             _XROOT_TAG + x_root + bytes(policy_bytes))
 
 
 # ----------------------------------------------------------------------------- witness F

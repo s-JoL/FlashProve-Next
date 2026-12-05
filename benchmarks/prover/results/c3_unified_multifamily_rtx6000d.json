@@ -1,0 +1,777 @@
+{
+  "export_redaction_note": "Private host alias, container hostname, and local filesystem paths were redacted for public release export; no measured values were modified.",
+  "milestone": "C3",
+  "git_rev": "",
+  "machine": "rtx6000d-host",
+  "host": "<redacted-host>",
+  "profile": "P256",
+  "unified_circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+  "independent_root_from_envelope": true,
+  "desc_bytes": 7985467,
+  "container_bytes": 8388608,
+  "shared_nonzero_64b_blocks": 0,
+  "families": [
+    {
+      "model": "Qwen3-4B",
+      "kind": "dense",
+      "commit_s": 223.4,
+      "reconcile_s": 214.8,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 0,
+      "value_verified_scalars": 4022468096,
+      "model_id_hex": "2cfaf52357cfb233c67ed681712f46052381ab94152459c0a41de7e570096126",
+      "stock_tok_per_s": 935.66,
+      "online_cpre_tok_per_s": 538.51,
+      "retention_pct": 57.55,
+      "online_weights_source": "vllm_resident_zero_copy",
+      "capture_vram_peak_gib": 54.8,
+      "vllm_gpu_memory_utilization": 0.35,
+      "online_weight_cache_gib": null,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": true,
+      "trace_build_s": 21.3,
+      "online_root_equals_offline_full_trace_root": true,
+      "prove_s": 41.0,
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 362.862435169518,
+        "python_ms": 2470.8444261923432,
+        "wasm_ms": 592.7427858114243,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {},
+      "prover_vram_peak_gib": 3.65,
+      "peak_rss_gib": 28.11
+    },
+    {
+      "model": "gpt-oss-20b",
+      "kind": "moe",
+      "commit_s": 606.6,
+      "reconcile_s": 588.5,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 768,
+      "value_verified_scalars": 11956805184,
+      "model_id_hex": "d5b0e45615e99970099e3bff9d49e5ab12fde99d681128bd23587db9aed6de8f",
+      "stock_tok_per_s": 956.54,
+      "online_cpre_tok_per_s": 574.18,
+      "retention_pct": 60.03,
+      "online_weights_source": "native_checkpoint_stream",
+      "capture_vram_peak_gib": 69.92,
+      "vllm_gpu_memory_utilization": 0.25,
+      "online_weight_cache_gib": 30,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": true,
+      "trace_build_s": 29.0,
+      "online_root_equals_offline_full_trace_root": true,
+      "router_tie_audit": {
+        "moe_sites": 1992,
+        "tie_reconciled_sites": 19,
+        "tie_rate": 0.009538152610441768,
+        "max_delta_logit": 0.00390625,
+        "max_delta_over_rad": 0.01282051282051282,
+        "examples": [
+          {
+            "token": 46,
+            "layer": 0,
+            "certified_ids": [
+              1,
+              8,
+              23,
+              28
+            ],
+            "captured_ids": [
+              1,
+              17,
+              23,
+              28
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 80,
+            "layer": 0,
+            "certified_ids": [
+              1,
+              17,
+              23,
+              28
+            ],
+            "captured_ids": [
+              1,
+              23,
+              28,
+              29
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 62,
+            "layer": 2,
+            "certified_ids": [
+              18,
+              20,
+              25,
+              28
+            ],
+            "captured_ids": [
+              18,
+              20,
+              28,
+              31
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 71,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 80,
+            "layer": 2,
+            "certified_ids": [
+              8,
+              23,
+              25,
+              29
+            ],
+            "captured_ids": [
+              8,
+              25,
+              29,
+              31
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 71,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 2,
+            "layer": 6,
+            "certified_ids": [
+              5,
+              9,
+              24,
+              27
+            ],
+            "captured_ids": [
+              5,
+              9,
+              16,
+              24
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 108,
+            "delta_over_rad": 0.009259259259259259
+          },
+          {
+            "token": 22,
+            "layer": 6,
+            "certified_ids": [
+              2,
+              10,
+              21,
+              23
+            ],
+            "captured_ids": [
+              2,
+              10,
+              15,
+              23
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 95,
+            "delta_over_rad": 0.010526315789473684
+          },
+          {
+            "token": 28,
+            "layer": 15,
+            "certified_ids": [
+              1,
+              2,
+              13,
+              14
+            ],
+            "captured_ids": [
+              2,
+              13,
+              14,
+              28
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 89,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 49,
+            "layer": 16,
+            "certified_ids": [
+              15,
+              16,
+              18,
+              27
+            ],
+            "captured_ids": [
+              15,
+              18,
+              20,
+              27
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 98,
+            "delta_over_rad": 0.0
+          }
+        ]
+      },
+      "prove_s": 80.2,
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 365.1733687147498,
+        "python_ms": 2477.3940201848745,
+        "wasm_ms": 595.9860337898135,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {
+        "int4_back_half_experts_16_31": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-10, sm=-65)"
+            }
+          ],
+          "seconds": 2401.4,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.dsp.recomp",
+            "zero:moe.dsm.recomp",
+            "zero:moe.rx_e.gate.sp.recomp",
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sp.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-10, sm=-65)"
+        },
+        "top4_to_top2": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-246, sm=-444)"
+            }
+          ],
+          "seconds": 1886.4,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.dsp.recomp",
+            "zero:moe.dsm.recomp",
+            "zero:moe.rx_e.gate.sp.recomp",
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sp.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-246, sm=-444)"
+        },
+        "drop_sinks": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "atn.lse_sink: FlashAttention s_aux lse_tot mismatch (max |d|=2697)"
+            }
+          ],
+          "seconds": 1864.5,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:atn.lse_sink_sm.recomp",
+            "zero:atn.oa_eq_wv.sp.recomp",
+            "zero:atn.oa_eq_wv.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "atn.lse_sink: FlashAttention s_aux lse_tot mismatch (max |d|=2697)"
+        }
+      },
+      "prover_vram_peak_gib": 16.41,
+      "peak_rss_gib": 83.06
+    },
+    {
+      "model": "Qwen3-30B-A3B-FP8",
+      "kind": "moe",
+      "commit_s": 987.3,
+      "reconcile_s": 898.3,
+      "coverage_pct": 100.0,
+      "gaps_or_overlaps": 0,
+      "n_routed_experts_committed": 6144,
+      "value_verified_scalars": 30533947392,
+      "model_id_hex": "d6d9f79d889c3ed20f70606648d7dcf24f7c4139d11e8cb1cbccc750b33b6dd9",
+      "stock_tok_per_s": 734.83,
+      "online_cpre_tok_per_s": 314.64,
+      "retention_pct": 42.82,
+      "online_weights_source": "vllm_resident_fp8_experts+checkpoint_attention",
+      "capture_vram_peak_gib": 62.91,
+      "vllm_gpu_memory_utilization": 0.45,
+      "online_weight_cache_gib": 16,
+      "commit_policy": {
+        "max_batch": 32,
+        "coalesce_busy_s": 3.0,
+        "coalesce_idle_s": 0.0,
+        "stream": "dedicated non-default CUDA stream (torch + cupy)"
+      },
+      "retention_includes_online_cpre": true,
+      "retention_ge_50pct": false,
+      "trace_build_s": 29.1,
+      "online_root_equals_offline_full_trace_root": true,
+      "router_tie_audit": {
+        "moe_sites": 4032,
+        "tie_reconciled_sites": 197,
+        "tie_rate": 0.048859126984126984,
+        "max_delta_logit": 0.015625,
+        "max_delta_over_rad": 0.09482758620689655,
+        "examples": [
+          {
+            "token": 29,
+            "layer": 0,
+            "certified_ids": [
+              17,
+              19,
+              40,
+              52,
+              84,
+              100,
+              102,
+              108
+            ],
+            "captured_ids": [
+              17,
+              19,
+              34,
+              40,
+              52,
+              100,
+              102,
+              108
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.0009765625,
+            "rad_at_max_delta": 136,
+            "delta_over_rad": 0.007352941176470588
+          },
+          {
+            "token": 50,
+            "layer": 0,
+            "certified_ids": [
+              2,
+              12,
+              29,
+              62,
+              77,
+              82,
+              97,
+              126
+            ],
+            "captured_ids": [
+              2,
+              12,
+              29,
+              62,
+              67,
+              77,
+              97,
+              126
+            ],
+            "max_delta_int": 4,
+            "max_delta_logit": 0.00390625,
+            "rad_at_max_delta": 169,
+            "delta_over_rad": 0.023668639053254437
+          },
+          {
+            "token": 69,
+            "layer": 0,
+            "certified_ids": [
+              16,
+              47,
+              53,
+              71,
+              89,
+              97,
+              104,
+              111
+            ],
+            "captured_ids": [
+              16,
+              22,
+              53,
+              71,
+              89,
+              97,
+              104,
+              111
+            ],
+            "max_delta_int": 4,
+            "max_delta_logit": 0.00390625,
+            "rad_at_max_delta": 136,
+            "delta_over_rad": 0.029411764705882353
+          },
+          {
+            "token": 82,
+            "layer": 0,
+            "certified_ids": [
+              2,
+              17,
+              63,
+              83,
+              97,
+              104,
+              116,
+              120
+            ],
+            "captured_ids": [
+              2,
+              17,
+              63,
+              83,
+              97,
+              104,
+              111,
+              120
+            ],
+            "max_delta_int": 5,
+            "max_delta_logit": 0.0048828125,
+            "rad_at_max_delta": 149,
+            "delta_over_rad": 0.03355704697986577
+          },
+          {
+            "token": 1,
+            "layer": 1,
+            "certified_ids": [
+              4,
+              34,
+              37,
+              62,
+              76,
+              77,
+              86,
+              107
+            ],
+            "captured_ids": [
+              3,
+              4,
+              34,
+              37,
+              76,
+              77,
+              86,
+              107
+            ],
+            "max_delta_int": 3,
+            "max_delta_logit": 0.005859375,
+            "rad_at_max_delta": 116,
+            "delta_over_rad": 0.02586206896551724
+          },
+          {
+            "token": 64,
+            "layer": 1,
+            "certified_ids": [
+              45,
+              52,
+              76,
+              78,
+              88,
+              95,
+              107,
+              123
+            ],
+            "captured_ids": [
+              45,
+              52,
+              76,
+              78,
+              86,
+              88,
+              107,
+              123
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.001953125,
+            "rad_at_max_delta": 130,
+            "delta_over_rad": 0.007692307692307693
+          },
+          {
+            "token": 83,
+            "layer": 1,
+            "certified_ids": [
+              25,
+              45,
+              52,
+              76,
+              78,
+              88,
+              107,
+              123
+            ],
+            "captured_ids": [
+              45,
+              52,
+              76,
+              78,
+              86,
+              88,
+              107,
+              123
+            ],
+            "max_delta_int": 0,
+            "max_delta_logit": 0.0,
+            "rad_at_max_delta": 121,
+            "delta_over_rad": 0.0
+          },
+          {
+            "token": 22,
+            "layer": 2,
+            "certified_ids": [
+              16,
+              25,
+              40,
+              45,
+              47,
+              82,
+              95,
+              112
+            ],
+            "captured_ids": [
+              16,
+              25,
+              38,
+              40,
+              45,
+              47,
+              95,
+              112
+            ],
+            "max_delta_int": 1,
+            "max_delta_logit": 0.0078125,
+            "rad_at_max_delta": 72,
+            "delta_over_rad": 0.013888888888888888
+          }
+        ]
+      },
+      "prove_s": 78.2,
+      "container_bytes": 8388608,
+      "circuit_root": "9baa4dc2c6bdabd571baea3c45549c84d859770c7b907e5e6a5a8c32a190dcce",
+      "verify": {
+        "rust_python": "VERIFIED",
+        "wasm": "VERIFIED (isolated-wasmtime-wasm32)",
+        "verified": true,
+        "rust_ms": 371.746264398098,
+        "python_ms": 2450.7174706086516,
+        "wasm_ms": 538.4366763755679,
+        "all_rejected": false
+      },
+      "verifiers_le_3s": true,
+      "honest_outcome": {
+        "n_gen": 64,
+        "n_vis": 64,
+        "finish_reason": 1
+      },
+      "cheats": {
+        "int4_back_half_experts_64_127": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-875, sm=-761)"
+            }
+          ],
+          "seconds": 3046.0,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.dsp.recomp",
+            "zero:moe.dsm.recomp",
+            "zero:moe.rx_e.gate.sp.recomp",
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sp.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-875, sm=-761)"
+        },
+        "top8_to_top4": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-5083, sm=-9715)"
+            }
+          ],
+          "seconds": 2615.2,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.dsp.recomp",
+            "zero:moe.dsm.recomp",
+            "zero:moe.rx_e.gate.sp.recomp",
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sp.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-5083, sm=-9715)"
+        },
+        "fp8_scale_inv_pow2_tamper": {
+          "challenges": [
+            {
+              "hit": null,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-495, sm=-557)"
+            }
+          ],
+          "seconds": 2841.5,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.dsp.recomp",
+            "zero:moe.dsm.recomp",
+            "zero:moe.rx_e.gate.sp.recomp",
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sp.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-495, sm=-557)"
+        },
+        "int4_tail_expert_127": {
+          "challenges": [
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": true,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=30, sm=-735)"
+            },
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": false,
+              "refused": false,
+              "refusal": ""
+            },
+            {
+              "hit": true,
+              "refused": true,
+              "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=-24, sm=-119)"
+            }
+          ],
+          "seconds": 3306.9,
+          "forged_rejected_by_rust_wasm_python": true,
+          "violated_constraint_tags": [
+            "zero:moe.rx_e.gate.sm.recomp",
+            "zero:moe.rx_e.up.sm.recomp"
+          ],
+          "honest_prover_refused": true,
+          "refusal": "moe.rx_e.gate: GEMM certified box violated (min sp=30, sm=-735)",
+          "spot_check_protocol": {
+            "tail_expert": 127,
+            "n_challenges": 8,
+            "n_hit": 2,
+            "every_hit_refused": true
+          }
+        }
+      },
+      "cross_family_impersonation": {
+        "rejected_by_rust_wasm_python": true,
+        "violated_constraint_tags": [
+          "zero:atn.qkn_q.ndsl.recomp",
+          "zero:atn.qkn_q.rum1.recomp",
+          "zero:atn.qkn_q.rhs.recomp",
+          "zero:atn.qkn_k.ndsl.recomp",
+          "zero:atn.qkn_k.rum1.recomp",
+          "zero:atn.qkn_k.rhs.recomp",
+          "zero:atn.lpsp.recomp",
+          "zero:atn.lpsm.recomp"
+        ]
+      },
+      "prover_vram_peak_gib": 5.41,
+      "peak_rss_gib": 72.66
+    }
+  ],
+  "summary": {
+    "n_families": 3,
+    "n_dense": 1,
+    "n_moe": 2,
+    "identical_circuit_root_and_size": true,
+    "all_retention_ge_50pct": false,
+    "all_verifiers_le_3s": true,
+    "all_cheats_rejected": true,
+    "proof_is_8_mib": true,
+    "spot_check_hits_refused": {
+      "Qwen3-30B-A3B-FP8:int4_tail_expert_127": [
+        2,
+        2
+      ]
+    },
+    "all_spot_check_hits_refused": true
+  }
+}

@@ -2,6 +2,13 @@
 
 **Specification ID:** `fpn-completeness-1.0` | **Role:** Algebraic completeness, zero numerical rejections under falsifiable kernel contracts (`H-contract`), and the declarative failure-closure state machine (`R1`–`R13`)
 
+> **Scope.** This specification describes the target design. Its numerical guarantee
+> ($\varepsilon_{\mathrm{num}} = 0$) is conditional: it holds only for executions whose kernels
+> satisfy `H-contract`, and it relies on input-dependent certified envelopes. The deployed v2.0
+> circuit instead checks fixed integer bands; honest executions have stayed inside them on the
+> benchmark runs (tens of proofs), but no false-rejection rate has been measured at production
+> scale ([`guide/known-limits.md`](../guide/known-limits.md)).
+
 ---
 
 ## Overview and Architectural Motivation

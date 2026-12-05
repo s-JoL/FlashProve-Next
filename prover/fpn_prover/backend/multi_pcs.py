@@ -37,7 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from flashprove_next.field import ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hsub, lagrange_eval
+from .field import CPU, ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hsub, lagrange_eval
 
 from . import cuda_engine as CE
 from . import folded_pcs as pcs
@@ -54,7 +54,7 @@ def _csprng_bytes(nbytes: int) -> bytes:
     if nbytes < 32768:
         return secrets.token_bytes(nbytes)
     try:
-        from flashprove_next.zk_flat import _aes_ctr_bytes
+        from ..circuit.dsl import _aes_ctr_bytes
         key = secrets.token_bytes(32)
         arr = _aes_ctr_bytes(key, 0, nbytes)
         return arr.tobytes()
@@ -270,7 +270,6 @@ def eq_eval_pt(a, b):
 
 # ----------------------------------------------------------------------------- Fp3 array arithmetic (NumPy & CuPy)
 def _fp3_mul_scalar_host(arr_np, s):
-    from flashprove_next.field import CPU
     a0, a1, a2 = arr_np[:, 0], arr_np[:, 1], arr_np[:, 2]
     s0, s1, s2 = s
 
@@ -294,7 +293,7 @@ def _fp3_mul_scalar_host(arr_np, s):
 def _fp3_mul_scalar_dev(engine, arr_dev, s):
     if engine is None or not hasattr(engine, "cp"):
         return _fp3_mul_scalar_host(np.asarray(arr_dev, dtype=np.uint64), s)
-    from flashprove_next import field_gpu as FG
+    from . import field_gpu as FG
     a = engine.dev(arr_dev)
     M = len(a)
     s0 = engine.cp.full(M, np.uint64(s[0]), dtype=engine.cp.uint64)
@@ -308,12 +307,11 @@ def _fp3_mul_scalar_dev(engine, arr_dev, s):
 
 def _fp3_add_dev(engine, a_dev, b_dev):
     if engine is None or not hasattr(engine, "cp"):
-        from flashprove_next.field import CPU
         out = np.empty_like(a_dev)
         for k in range(3):
             out[:, k] = CPU.add(a_dev[:, k], b_dev[:, k])
         return out
-    from flashprove_next import field_gpu as FG
+    from . import field_gpu as FG
     c0, c1, c2 = FG._eadd(a_dev[:, 0], a_dev[:, 1], a_dev[:, 2], b_dev[:, 0], b_dev[:, 1], b_dev[:, 2])
     out = engine.cp.empty_like(a_dev)
     out[:, 0], out[:, 1], out[:, 2] = c0, c1, c2
@@ -326,7 +324,7 @@ _AXPY_SCALAR_KERNEL = None
 def _get_axpy_scalar_kernel(cp):
     global _AXPY_SCALAR_KERNEL
     if _AXPY_SCALAR_KERNEL is None:
-        from flashprove_next import field_gpu as FG
+        from . import field_gpu as FG
         _AXPY_SCALAR_KERNEL = cp.RawKernel(
             FG.PRE + r"""
 extern "C" __global__ void fpn_axpy_scalar(
@@ -369,22 +367,87 @@ def _fp3_axpy_dev(engine, dst_dev, src_dev, s):
     return _fp3_add_dev(engine, dst_dev, term)
 
 
+_SC_REDUCE_KERNEL = None
+
+
+def _get_sc_reduce_kernel(cp):
+    global _SC_REDUCE_KERNEL
+    if _SC_REDUCE_KERNEL is None:
+        from . import field_gpu as FG
+        _SC_REDUCE_KERNEL = cp.RawKernel(
+            FG.PRE + r"""
+extern "C" __global__ void fpn_pair_sc_reduce(
+    const u64* __restrict__ f, const u64* __restrict__ w,
+    u64* __restrict__ out_blk, unsigned long long pairs
+) {
+    __shared__ u64 s0a[256], s0b[256], s0c[256];
+    __shared__ u64 s1a[256], s1b[256], s1c[256];
+    __shared__ u64 s2a[256], s2b[256], s2c[256];
+    unsigned int tid = threadIdx.x;
+    unsigned long long idx = (unsigned long long)blockIdx.x * blockDim.x + tid;
+    unsigned long long stride = (unsigned long long)gridDim.x * blockDim.x;
+    E3 a0 = {0, 0, 0}, a1 = {0, 0, 0}, a2 = {0, 0, 0};
+    for (unsigned long long i = idx; i < pairs; i += stride) {
+        unsigned long long o0 = (2ULL * i) * 3ULL;
+        unsigned long long o1 = o0 + 3ULL;
+        E3 f0 = { f[o0], f[o0 + 1], f[o0 + 2] };
+        E3 f1 = { f[o1], f[o1 + 1], f[o1 + 2] };
+        E3 w0 = { w[o0], w[o0 + 1], w[o0 + 2] };
+        E3 w1 = { w[o1], w[o1 + 1], w[o1 + 2] };
+        E3 f2 = e_sub(e_add(f1, f1), f0);
+        E3 w2 = e_sub(e_add(w1, w1), w0);
+        a0 = e_add(a0, e_mul(f0, w0));
+        a1 = e_add(a1, e_mul(f1, w1));
+        a2 = e_add(a2, e_mul(f2, w2));
+    }
+    s0a[tid] = a0.a; s0b[tid] = a0.b; s0c[tid] = a0.c;
+    s1a[tid] = a1.a; s1b[tid] = a1.b; s1c[tid] = a1.c;
+    s2a[tid] = a2.a; s2b[tid] = a2.b; s2c[tid] = a2.c;
+    __syncthreads();
+    for (unsigned int s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (tid < s) {
+            E3 u0 = {s0a[tid], s0b[tid], s0c[tid]}, v0 = {s0a[tid+s], s0b[tid+s], s0c[tid+s]};
+            u0 = e_add(u0, v0); s0a[tid] = u0.a; s0b[tid] = u0.b; s0c[tid] = u0.c;
+            E3 u1 = {s1a[tid], s1b[tid], s1c[tid]}, v1 = {s1a[tid+s], s1b[tid+s], s1c[tid+s]};
+            u1 = e_add(u1, v1); s1a[tid] = u1.a; s1b[tid] = u1.b; s1c[tid] = u1.c;
+            E3 u2 = {s2a[tid], s2b[tid], s2c[tid]}, v2 = {s2a[tid+s], s2b[tid+s], s2c[tid+s]};
+            u2 = e_add(u2, v2); s2a[tid] = u2.a; s2b[tid] = u2.b; s2c[tid] = u2.c;
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        unsigned long long bo = (unsigned long long)blockIdx.x * 9ULL;
+        out_blk[bo + 0] = s0a[0]; out_blk[bo + 1] = s0b[0]; out_blk[bo + 2] = s0c[0];
+        out_blk[bo + 3] = s1a[0]; out_blk[bo + 4] = s1b[0]; out_blk[bo + 5] = s1c[0];
+        out_blk[bo + 6] = s2a[0]; out_blk[bo + 7] = s2b[0]; out_blk[bo + 8] = s2c[0];
+    }
+}
+""",
+            "fpn_pair_sc_reduce",
+        )
+    return _SC_REDUCE_KERNEL
+
+
 def _pair_sumcheck_terms(engine, f_dev, w_dev):
+    rdv = CE.active_rendezvous()
+    if rdv is not None and len(f_dev) >= 2:
+        return rdv.call("pair_sc", ("pair_sc", CE._array_key(f_dev), CE._array_key(w_dev)), (f_dev, w_dev))
     if engine is not None and hasattr(engine, "cp"):
         cp = engine.cp
         pairs = len(f_dev) // 2
-        terms = cp.empty((3 * pairs, 3), dtype=cp.uint64)
-        g, b = engine._grid(pairs)
-        engine.k["basefold_round_terms"](g, b, (f_dev, w_dev, terms, np.uint64(pairs)))
-        half = pairs // 2
-        while half >= 1:
-            nxt = cp.empty((3 * half, 3), dtype=cp.uint64)
-            g, b = engine._grid(3 * half)
-            engine.k["fp3_pair_sum"](g, b, (terms, nxt, np.uint64(half), np.uint64(3)))
-            terms, half = nxt, half // 2
-        arr = cp.asnumpy(terms).reshape(3, 3)
-        return [tuple(int(x) for x in arr[t]) for t in range(3)]
-    from flashprove_next.field import CPU
+        if pairs == 0:
+            return [ZERO, ZERO, ZERO]
+        block = 256
+        grid = min(512, max(1, (pairs + block - 1) // block))
+        out_blk = cp.empty((grid, 3, 3), dtype=cp.uint64)
+        _get_sc_reduce_kernel(cp)((grid,), (block,), (f_dev, w_dev, out_blk, np.uint64(pairs)))
+        arr = cp.asnumpy(out_blk)
+        res = [ZERO, ZERO, ZERO]
+        for b_idx in range(grid):
+            for t in range(3):
+                row = arr[b_idx, t]
+                res[t] = hadd(res[t], (int(row[0]), int(row[1]), int(row[2])))
+        return res
     f_h = np.asarray(CE._host(engine, f_dev) if engine is not None else f_dev, dtype=np.uint64)
     w_h = np.asarray(CE._host(engine, w_dev) if engine is not None else w_dev, dtype=np.uint64)
     f0, f1 = f_h[0::2], f_h[1::2]
@@ -409,9 +472,11 @@ def _pair_sumcheck_terms(engine, f_dev, w_dev):
 
 
 def _halve_vec(engine, f_dev, r):
+    rdv = CE.active_rendezvous()
+    if rdv is not None and len(f_dev) >= 2:
+        return rdv.call("halve", ("halve", CE._array_key(f_dev)), (f_dev, tuple(int(x) for x in r)))
     if engine is not None and hasattr(engine, "cp"):
         return engine.halve(f_dev, r)
-    from flashprove_next.field import CPU
     f_h = np.asarray(CE._host(engine, f_dev) if engine is not None else f_dev, dtype=np.uint64)
     f0, f1 = f_h[0::2], f_h[1::2]
     diff = np.empty_like(f0)
@@ -425,50 +490,143 @@ def _halve_vec(engine, f_dev, r):
 
 
 def _eq_table_fp3(r):
-    from flashprove_next.field import CPU
     if not r:
         return np.array([[1, 0, 0]], dtype=np.uint64)
     e = CPU.eq_table(list(r))
     return np.ascontiguousarray(e.T, dtype=np.uint64)
 
 
+def _malloc_trim():
+    """Ask glibc (Linux) to return freed multi-GB host arenas to the OS so RSS stays bounded."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _vram_budget(engine, frac: float = 0.35, cap_bytes: int = 28 << 30, default_bytes: int = 16 << 30) -> int:
+    """Hardware-agnostic dynamic VRAM budget queried from the active GPU (leaves headroom for B_grp & Step B).
+
+    Inside a lock-step batch of B requests the per-request share is budget / B (the B requests are
+    resident simultaneously)."""
+    if engine is None or not hasattr(engine, "cp"):
+        return default_bytes
+    rdv = CE.active_rendezvous()
+    width = max(1, rdv.width) if rdv is not None else 1
+    try:
+        free_b, total_b = engine.cp.cuda.runtime.memGetInfo()
+        avail = free_b + engine.cp.get_default_memory_pool().free_bytes()
+        return max((2 << 30) // width, min(cap_bytes, int(total_b * frac), int(avail * 0.35)) // width)
+    except Exception:  # noqa: BLE001
+        return default_bytes // width
+
+
 # ----------------------------------------------------------------------------- Group commitment
 @dataclass
 class GroupCommitment:
     n: int
-    cells: np.ndarray          # host (2^n, 3) uint64
+    cells: np.ndarray | None   # host (2^n, 3) uint64 (None when lazy/released to keep host RSS <= 24 GiB)
     code_dev: object           # device/host (8*2^n, 3) uint64 (None if released to save VRAM)
     levels_dev: list | None    # device/host Merkle levels (None if released to save VRAM)
     root: bytes                # 32-byte BLAKE2b Merkle root
     engine: object = None
+    cells_fn: object = None    # optional zero-arg callable returning exact (2^n, 3) uint64 host cells
+    dev_fn: object = None      # optional `(start=0, count=None)` callable re-assembling exact cells ON THE DEVICE
+
+    def get_cells(self) -> np.ndarray:
+        if self.cells is not None:
+            return self.cells
+        if self.cells_fn is not None:
+            return self.cells_fn()
+        if self.dev_fn is not None:
+            return np.ascontiguousarray(CE._host(self.engine, self.dev_fn()), dtype=np.uint64)
+        raise ValueError("GroupCommitment has neither resident cells nor a cells_fn regenerator")
+
+    def get_cells_dev(self, engine):
+        """Exact `(2^n, 3)` cells on `engine`'s device (device re-assembly when available: zero host copies)."""
+        if self.dev_fn is not None:
+            return self.dev_fn()
+        return engine.dev(self.get_cells())
 
     def release_device(self):
-        """Release device codeword & Merkle levels while keeping host cells + 32B root (recomputed on demand)."""
+        """Release device codeword & Merkle levels while keeping host cells/regenerator + 32B root."""
         self.code_dev = None
         self.levels_dev = None
+
+    def release_host(self):
+        """Release host `(2^n, 3)` cells when a deterministic `cells_fn` regenerator is attached."""
+        if self.cells_fn is not None:
+            self.cells = None
 
 
 def _ensure_code_dev(grp: GroupCommitment, engine):
     """Return codeword on engine (recomputing if released); returns `(code_dev, ephemeral_bool)`."""
     if grp.code_dev is not None:
         return (engine.dev(grp.code_dev) if (engine is not None and hasattr(engine, "cp")) else grp.code_dev), False
+    cells = grp.get_cells_dev(engine) if (engine is not None and hasattr(engine, "cp")) else grp.get_cells()
     if engine is not None:
-        return CE.encode_codeword_dev(engine, grp.cells), True
-    tuples = [tuple(int(x) for x in row) for row in grp.cells]
+        c_out = CE.encode_codeword_auto(engine, cells)
+        if hasattr(engine, "cp") and isinstance(c_out, np.ndarray):
+            c_out = engine.dev(c_out)
+        return c_out, True
+    tuples = [tuple(int(x) for x in row) for row in cells]
     com = pcs.zk_commit(tuples)
     return np.array(com.code, dtype=np.uint64).reshape(-1, 3), True
 
 
-def _commit_cells(cells_np, n, engine=None):
+def _commit_cells(cells_np, n, engine=None, cells_fn=None, keep_host: bool = True, check_canonical_gpu: bool = False,
+                  retain_code: bool = True):
     cells_np = np.ascontiguousarray(cells_np, dtype=np.uint64).reshape(1 << n, 3)
     if engine is not None:
-        code_dev, levels_dev = CE.commit_pipeline_dev(engine, cells_np)
+        if not retain_code:
+            if check_canonical_gpu and hasattr(engine, "cp") and CE.active_rendezvous() is None:
+                cells_d = engine.dev(cells_np)
+                if int(cells_d.max()) >= P:
+                    raise ValueError("noncanonical field element in data_cells")
+                root = CE.commit_root_only_dev(engine, cells_d)
+                del cells_d
+            else:
+                root = CE.commit_root_only_dev(engine, cells_np)
+            return GroupCommitment(
+                n=n,
+                cells=cells_np if keep_host else None,
+                code_dev=None,
+                levels_dev=None,
+                root=root,
+                engine=engine,
+                cells_fn=cells_fn,
+            )
+        if check_canonical_gpu and hasattr(engine, "cp") and CE.active_rendezvous() is None:
+            cells_d = engine.dev(cells_np)
+            if int(cells_d.max()) >= P:
+                raise ValueError("noncanonical field element in data_cells")
+            code_dev, levels_dev = CE.commit_pipeline_dev(engine, cells_d)
+            del cells_d
+        else:
+            code_dev, levels_dev = CE.commit_pipeline_dev(engine, cells_np)
         root = bytes(np.asarray(CE._host(engine, levels_dev[-1][0]), dtype=np.uint8).tobytes())
-        return GroupCommitment(n=n, cells=cells_np, code_dev=code_dev, levels_dev=levels_dev, root=root, engine=engine)
+        return GroupCommitment(
+            n=n,
+            cells=cells_np if keep_host else None,
+            code_dev=code_dev,
+            levels_dev=levels_dev,
+            root=root,
+            engine=engine,
+            cells_fn=cells_fn,
+        )
     tuples = [tuple(int(x) for x in row) for row in cells_np]
     com = pcs.zk_commit(tuples)
     code_np = np.array(com.code, dtype=np.uint64).reshape(-1, 3)
-    return GroupCommitment(n=n, cells=cells_np, code_dev=code_np, levels_dev=com.levels, root=com.root, engine=None)
+    return GroupCommitment(
+        n=n,
+        cells=cells_np if keep_host else None,
+        code_dev=code_np,
+        levels_dev=com.levels,
+        root=com.root,
+        engine=None,
+        cells_fn=cells_fn,
+    )
 
 
 def commit_data_group(layout_or_n, data_cells, *, queries: int | None = None, engine=None, rng=None) -> GroupCommitment:
@@ -507,36 +665,185 @@ def commit_data_group(layout_or_n, data_cells, *, queries: int | None = None, en
     return _commit_cells(cells, n_g, engine=engine)
 
 
-def commit_blinding_group(n: int, *, engine=None, rng=None) -> GroupCommitment:
-    """Commit one full-length OS-CSPRNG uniform Fp3 blinding group of size 2^n."""
-    cells = _os_rand_fp3(1 << n, rng=rng)
-    return _commit_cells(cells, n, engine=engine)
+def commit_data_group_lazy(
+    n_g: int,
+    build_data_fn,
+    *,
+    queries: int,
+    engine=None,
+    rng=None,
+    release_host: bool = True,
+    retain_code: bool = True,
+) -> GroupCommitment:
+    """Commit a data group backed by a deterministic `build_data_fn(out_cells)` regenerator.
+
+    Samples only the tiny group blinding tail once (`tail_len_for(queries)` Fp3 elements, ~12 KiB),
+    commits, and immediately frees the `(2^n_g, 3)` host buffer when `release_host=True` so large
+    multi-group proofs stay well under 24 GiB host RSS with zero disk spill.
+    """
+    N = 1 << n_g
+    tl = tail_len_for(queries)
+    cap = N - tl
+    tail = _os_rand_fp3(tl, rng=rng)
+
+    def _build_full() -> np.ndarray:
+        rdv = CE.active_rendezvous()
+        if N >= (1 << 21) and (rdv is None or rdv.width <= 1):
+            from .folded_vec import _ctr_pool
+            cells = np.empty((N, 3), dtype=np.uint64)
+            pool = _ctr_pool()
+            nw = getattr(pool, "_max_workers", 1)
+            if nw > 1:
+                step = (N + nw - 1) // nw
+                futs = [pool.submit(cells[s:min(N, s + step)].fill, 0) for s in range(0, N, step)]
+                for f in futs:
+                    f.result()
+            else:
+                cells.fill(0)
+        else:
+            cells = np.zeros((N, 3), dtype=np.uint64)
+        build_data_fn(cells, cap)
+        cells[cap:] = tail
+        return cells
+
+    cells0 = _build_full()
+    use_gpu_check = engine is not None and hasattr(engine, "cp")
+    if not use_gpu_check and cap > 0 and int(cells0[:cap].max()) >= P:
+        raise ValueError("noncanonical field element in data_cells")
+    grp = _commit_cells(
+        cells0, n_g, engine=engine, cells_fn=_build_full, keep_host=not release_host,
+        check_canonical_gpu=use_gpu_check, retain_code=retain_code,
+    )
+    del cells0
+    if release_host and n_g >= 20:
+        _malloc_trim()
+    return grp
+
+
+def commit_data_group_device(n_g: int, dev_fn, *, engine, retain_code: bool = True) -> GroupCommitment:
+    """Commit a data group whose exact cells (data + blinding tails) are re-assembled on the device by `dev_fn`
+    (`folded_engine._device_group_assembler`): no host `(2^n_g, 3)` buffer ever exists."""
+    cells_d = dev_fn()
+    if CE.active_rendezvous() is None and int(cells_d.max()) >= P:
+        raise ValueError("noncanonical field element in data_cells")
+    if retain_code:
+        code_dev, levels_dev = CE.commit_pipeline_dev(engine, cells_d)
+        root = bytes(np.asarray(CE._host(engine, levels_dev[-1][0]), dtype=np.uint8).tobytes())
+    else:
+        code_dev = levels_dev = None
+        root = CE.commit_root_only_dev(engine, cells_d)
+    del cells_d
+    return GroupCommitment(n=n_g, cells=None, code_dev=code_dev, levels_dev=levels_dev, root=root, engine=engine,
+                           cells_fn=None, dev_fn=dev_fn)
+
+
+def device_blind_fn(n: int, engine):
+    """`dev_fn(start=0, count=None)` regenerating a uniform F_p^3 blinding vector of 2^n cells ON THE DEVICE
+    (ChaCha20 stream under a fresh 256-bit OS-CSPRNG key; same generator as the packed-group blinding tails)."""
+    cp = engine.cp
+    N = 1 << n
+    tab_d = [cp.asarray(np.asarray([x], dtype=np.int64)) for x in (0, N, 0, 0, 0, 0)]
+    bdata = cp.zeros(1, dtype=cp.int64)
+    edata = cp.zeros((1, 3), dtype=cp.uint64)
+    key = cp.asarray(np.frombuffer(secrets.token_bytes(32), dtype=np.uint32).copy())
+    kern = engine.k["assemble_group_cells"]
+    blk = engine.block
+
+    def dev_fn(start: int = 0, count: int | None = None):
+        cnt = (N - start) if count is None else int(count)
+        out = cp.empty((cnt, 3), dtype=cp.uint64)
+        if cnt:
+            kern(((cnt + blk - 1) // blk,), (blk,), (out, np.uint64(start), np.uint64(cnt), *tab_d, np.int32(1),
+                                                     bdata, edata, key))
+        return out
+
+    return dev_fn
+
+
+def commit_blinding_group(n: int, *, engine=None, rng=None, release_host_min_n: int = 20,
+                          retain_code: bool = True, keep_host: bool = False) -> GroupCommitment:
+    """Commit one full-length OS-CSPRNG uniform Fp3 blinding group of size 2^n.
+
+    For large groups (`n >= release_host_min_n`) with `rng=None`, uses a fresh ephemeral 256-bit
+    OS-CSPRNG key (AES-256-CTR, `A-PRG`) so the host buffer can be regenerated on demand when
+    `keep_host=False`, or kept resident when host RAM budget permits (`keep_host=True`).
+    """
+    N = 1 << n
+    if (rng is None and n >= release_host_min_n and engine is not None and hasattr(engine, "cp")
+            and "assemble_group_cells" in getattr(engine, "k", ())):
+        return commit_data_group_device(n, device_blind_fn(n, engine), engine=engine, retain_code=retain_code)
+    if rng is None and n >= release_host_min_n:
+        from .folded_vec import EphemeralSeedRng
+        seed32 = secrets.token_bytes(32)
+
+        def _regen_blind() -> np.ndarray:
+            return EphemeralSeedRng(seed32).fp3_array(N)
+
+        cells0 = _regen_blind()
+        grp = _commit_cells(cells0, n, engine=engine, cells_fn=None if keep_host else _regen_blind,
+                            keep_host=keep_host, retain_code=retain_code)
+        del cells0
+        if not keep_host:
+            _malloc_trim()
+        return grp
+    cells = _os_rand_fp3(N, rng=rng)
+    return _commit_cells(cells, n, engine=engine, retain_code=retain_code)
+
+
+def _free_pool_if_solo(eng) -> None:
+    if eng is not None and hasattr(eng, "cp") and CE.active_rendezvous() is None:
+        pool = eng.cp.get_default_memory_pool()
+        if pool.free_bytes() >= (4 << 30):
+            try:
+                if eng.cp.cuda.runtime.memGetInfo()[0] < (8 << 30):
+                    pool.free_all_blocks()
+            except Exception:
+                pool.free_all_blocks()
 
 
 def _open_group_queries(grp: GroupCommitment, positions, engine=None):
     eng = grp.engine if grp.engine is not None else engine
     if grp.code_dev is None or grp.levels_dev is None:
-        tmp = _commit_cells(grp.cells, grp.n, engine=eng)
+        cells = grp.get_cells_dev(eng) if (eng is not None and hasattr(eng, "cp")) else grp.get_cells()
+        if eng is not None:
+            root_re, vals_re, paths_re = CE.commit_open_queries_dev(eng, cells, positions)
+            del cells
+            assert root_re == grp.root, "recomputed group root mismatch"
+            _free_pool_if_solo(eng)
+            if grp.n >= 20:
+                _malloc_trim()
+            return vals_re, paths_re
+        tmp = _commit_cells(cells, grp.n, engine=eng, keep_host=False)
+        del cells
         assert tmp.root == grp.root, "recomputed group root mismatch"
         try:
             return _open_group_queries(tmp, positions, engine=eng)
         finally:
             tmp.release_device()
-            if eng is not None and hasattr(eng, "cp"):
-                eng.cp.get_default_memory_pool().free_all_blocks()
-    if grp.engine is not None:
+            _free_pool_if_solo(eng)
+            if grp.n >= 20:
+                _malloc_trim()
+    if grp.engine is not None and not isinstance(grp.code_dev, np.ndarray):
         vals, sibs = CE.open_rows(grp.engine, grp.code_dev, grp.levels_dev, positions)
         depth = len(sibs)
         paths = [[bytes(sibs[d][q].tobytes()) for d in range(depth)] for q in range(len(positions))]
         return vals, paths
-    quarter = len(grp.code_dev) // 4
-    vals = np.empty((len(positions), 4, 3), dtype=np.uint64)
-    paths = []
-    for q, p in enumerate(positions):
-        for k in range(4):
-            vals[q, k] = grp.code_dev[p + k * quarter]
-        paths.append(merkle_path(grp.levels_dev, p))
-    return vals, paths
+    return _open_cpu_queries(grp.code_dev, grp.levels_dev, positions)
+
+
+def _open_cpu_queries(code, levels, positions):
+    pos = np.asarray(positions, dtype=np.intp)
+    indices = pos[:, None] + np.arange(4, dtype=np.intp) * (len(code) // 4)
+    values = np.asarray(code, dtype=np.uint64)[indices]
+    siblings = []
+    for depth, level in enumerate(levels[:-1]):
+        indices = (pos >> depth) ^ 1
+        if isinstance(level, np.ndarray):
+            siblings.append([node.tobytes() for node in level[indices]])
+        else:
+            siblings.append([level[index] for index in indices])
+    paths = [list(path) for path in zip(*siblings)] if siblings else [[] for _ in pos]
+    return values, paths
 
 
 # ----------------------------------------------------------------------------- Tiny single-group Basefold for L
@@ -546,7 +853,7 @@ def _prove_single_open(grp: GroupCommitment, w_host: np.ndarray, queries: int, t
     folds = n // 2
     code_len = RATE << n
     out = bytearray()
-    h_cur = grp.cells.copy()
+    h_cur = grp.get_cells().copy()
     w_cur = np.ascontiguousarray(w_host, dtype=np.uint64).reshape(1 << n, 3)
     cur_code = np.asarray(CE._host(grp.engine, grp.code_dev) if grp.engine is not None else grp.code_dev, dtype=np.uint64)
     l0_levels = [np.asarray(CE._host(grp.engine, lv), dtype=np.uint8) for lv in grp.levels_dev] if grp.engine is not None else grp.levels_dev
@@ -695,7 +1002,20 @@ def prove_multi_open(
         if groups[g].n != layout.group_ns[g]:
             raise ValueError(f"group {g} has n={groups[g].n}, expected {layout.group_ns[g]}")
 
-    B_grp = blinding_group if blinding_group is not None else commit_blinding_group(n, engine=engine, rng=rng)
+    _rdv = CE.active_rendezvous()
+    _b_div = max(1, _rdv.width) if _rdv is not None else 1
+    _is_gpu = engine is not None and hasattr(engine, "cp")
+    _avail_v = (_rdv.available_vram if _rdv is not None else CE.available_vram(engine)) if _is_gpu else 0
+    _b_code_bytes = (8 << n) * 40
+    # Retain the blinding codeword only if ALL lock-step requests' copies fit in 15% of the device budget.
+    _ret_b = (not _is_gpu) or (_b_code_bytes * _b_div <= _avail_v * 15 // 100)
+    _keep_b_host = bool((not _is_gpu) or (_b_div <= 8 and ((1 << n) * 24) * _b_div <= (16 << 30)))
+    B_grp = blinding_group if blinding_group is not None else commit_blinding_group(
+        n, engine=engine, rng=rng, retain_code=_ret_b, keep_host=_keep_b_host,
+    )
+    if not _ret_b and B_grp.code_dev is not None:
+        B_grp.release_device()
+        _free_pool_if_solo(engine)
     # Dedicated tiny Libra group L (n_lib = 8..10, 0.4 ms to commit & open!)
     n_lib = layout.n_lib
     libra_coeffs = _os_rand_fp3(3 * n, rng=rng)
@@ -724,30 +1044,54 @@ def prove_multi_open(
     # ---- Step A: n-round degree-2 Libra-masked multi-group inner-product sumcheck
     # Group g of size 2^{n_g} acts on high variables (start_g .. n-1) with [x_lo == 0] on (0 .. start_g-1)
     # where start_g = n - n_g = 2 * inject_layer(g).
-    # VRAM-bounded: keeps active groups GPU-resident up to 24 GiB, streaming oversized early rounds 1 group at a time.
+    # Memory-bounded: keeps active groups GPU-resident up to `step_a_vram_budget`, streaming oversized
+    # early rounds one group at a time and pinning each lazy group once its halved size fits.
     use_dev = engine is not None and hasattr(engine, "cp")
     start_round = [n - layout.group_ns[g] for g in range(G)]
     f_cur = [None] * G
     w_cur = [None] * G
-    on_dev = [False] * G
+    state = ["pending"] * G   # "pending" | "dev" | "host" | "lazy"
     z_lo = [ONE] * G
-    step_a_vram_budget = 24 << 30
+    if use_dev:
+        from ..runtime.budget import ResourceBudget
+        _avail = _rdv.available_vram if _rdv is not None else CE.available_vram(engine)
+        step_a_vram_budget = ResourceBudget.for_device(_avail).prover_vram_partition(
+            _b_div, available_vram_bytes=_avail or None,
+        )["step_a_bytes"]
+    else:
+        step_a_vram_budget = 0
     step_a_vram_used = 0
+    # A bounded host cache avoids rebuilding expensive claim tables for lazy
+    # groups until their folded state can be admitted to VRAM.
+    lazy_weights = {}
+    lazy_weight_bytes = 0
+    lazy_weight_budget = (1 << 30) // _b_div
+
+    def _get_weight(g, to_dev: bool):
+        wg = weights[g]
+        arr = wg(engine if to_dev else None) if callable(wg) else wg     # may rendezvous: never under py_serial
+        with CE.py_serial():
+            ng = layout.group_ns[g]
+            if to_dev:
+                return engine.dev(arr).reshape(1 << ng, 3)
+            return np.ascontiguousarray(arr, dtype=np.uint64).reshape(1 << ng, 3)
 
     def _activate(g):
         nonlocal step_a_vram_used
         ng = layout.group_ns[g]
-        wg = np.ascontiguousarray(weights[g], dtype=np.uint64).reshape(1 << ng, 3)
         need = 2 * (1 << ng) * 24
-        if use_dev and step_a_vram_used + need <= step_a_vram_budget:
-            f_cur[g] = engine.dev(groups[g].cells)
-            w_cur[g] = engine.dev(wg)
-            on_dev[g] = True
-            step_a_vram_used += need
+        if use_dev:
+            if step_a_vram_used + need <= step_a_vram_budget:
+                f_cur[g] = groups[g].get_cells_dev(engine)
+                w_cur[g] = _get_weight(g, True)
+                state[g] = "dev"
+                step_a_vram_used += need
+            else:
+                state[g] = "lazy"
         else:
-            f_cur[g] = groups[g].cells
-            w_cur[g] = wg
-            on_dev[g] = False
+            f_cur[g] = groups[g].get_cells()
+            w_cur[g] = _get_weight(g, False)
+            state[g] = "host"
 
     for g in range(G):
         if start_round[g] == 0:
@@ -760,18 +1104,41 @@ def prove_multi_open(
         acc = [ZERO, ZERO, ZERO]
         for g in range(G):
             mg = mu_pows[g]
-            if i < start_round[g]:
+            st_g = state[g]
+            if st_g == "pending":
                 c0 = hmul(hmul(mg, z_lo[g]), claims[g])
                 acc[0] = hadd(acc[0], c0)
                 acc[2] = hadd(acc[2], hmul(neg_one, c0))
-            else:
-                if use_dev and not on_dev[g]:
-                    fd = engine.dev(f_cur[g])
-                    wd = engine.dev(w_cur[g])
-                    tg = _pair_sumcheck_terms(engine, fd, wd)
-                    del fd, wd
+            elif st_g == "lazy":
+                fd = groups[g].get_cells_dev(engine)
+                cached = lazy_weights.get(g)
+                wd = engine.dev(cached) if cached is not None else _get_weight(g, True)
+                can_cache = cached is None and lazy_weight_bytes + wd.nbytes <= lazy_weight_budget
+                full_weight = wd if can_cache else None
+                for r_prev in r_ip[start_round[g]:i]:
+                    fd = engine.halve(fd, r_prev)
+                    wd = engine.halve(wd, r_prev)
+                tg = _pair_sumcheck_terms(engine, fd, wd)
+                need = 2 * len(fd) * 24
+                if step_a_vram_used + need <= step_a_vram_budget:
+                    f_cur[g], w_cur[g] = fd, wd
+                    state[g] = "dev"
+                    step_a_vram_used += need
+                    if cached is not None:
+                        lazy_weight_bytes -= lazy_weights.pop(g).nbytes
                 else:
-                    tg = _pair_sumcheck_terms(engine if on_dev[g] else None, f_cur[g], w_cur[g])
+                    if full_weight is not None:
+                        lazy_weights[g] = CE._host(engine, full_weight)
+                        lazy_weight_bytes += full_weight.nbytes
+                    del fd, wd
+                del full_weight, cached
+                if state[g] == "lazy":
+                    _free_pool_if_solo(engine)
+                coeff = hmul(mg, z_lo[g])
+                for t in range(3):
+                    acc[t] = hadd(acc[t], hmul(coeff, tg[t]))
+            else:
+                tg = _pair_sumcheck_terms(engine if st_g == "dev" else None, f_cur[g], w_cur[g])
                 coeff = hmul(mg, z_lo[g])
                 for t in range(3):
                     acc[t] = hadd(acc[t], hmul(coeff, tg[t]))
@@ -786,51 +1153,50 @@ def prove_multi_open(
         libra_prefix = hadd(libra_prefix, libra_eval_var(libra_coeffs, i, ri))
         one_minus_r = hsub(ONE, ri)
         for g in range(G):
-            if i < start_round[g]:
+            st_g = state[g]
+            if st_g == "pending":
                 z_lo[g] = hmul(z_lo[g], one_minus_r)
                 if i + 1 == start_round[g]:
                     _activate(g)
-            else:
-                if on_dev[g]:
-                    old_b = 2 * len(f_cur[g]) * 24
-                    f_cur[g] = _halve_vec(engine, f_cur[g], ri)
-                    w_cur[g] = _halve_vec(engine, w_cur[g], ri)
-                    step_a_vram_used -= old_b // 2
-                elif use_dev:
-                    fd = engine.dev(f_cur[g])
-                    fh = engine.halve(fd, ri)
-                    del fd
-                    wd = engine.dev(w_cur[g])
-                    wh = engine.halve(wd, ri)
-                    del wd
-                    need = 2 * len(fh) * 24
-                    if step_a_vram_used + need <= step_a_vram_budget:
-                        f_cur[g], w_cur[g] = fh, wh
-                        on_dev[g] = True
-                        step_a_vram_used += need
-                    else:
-                        f_cur[g] = CE._host(engine, fh)
-                        w_cur[g] = CE._host(engine, wh)
-                        del fh, wh
-                else:
-                    f_cur[g] = _halve_vec(None, f_cur[g], ri)
-                    w_cur[g] = _halve_vec(None, w_cur[g], ri)
+            elif st_g == "dev":
+                old_b = 2 * len(f_cur[g]) * 24
+                f_cur[g] = _halve_vec(engine, f_cur[g], ri)
+                w_cur[g] = _halve_vec(engine, w_cur[g], ri)
+                step_a_vram_used -= old_b // 2
+            elif st_g == "host":
+                f_cur[g] = _halve_vec(None, f_cur[g], ri)
+                w_cur[g] = _halve_vec(None, w_cur[g], ri)
+            # "lazy" groups stay lazy until their halved size fits in VRAM (pinned on first round they fit)
         if use_dev:
-            engine.cp.get_default_memory_pool().free_all_blocks()
+            _free_pool_if_solo(engine)
 
     v_groups = []
     for g in range(G):
-        row = CE._host(engine, f_cur[g])[0] if on_dev[g] else f_cur[g][0]
+        if state[g] == "lazy":
+            fd = groups[g].get_cells_dev(engine)
+            for r_prev in r_ip[start_round[g]:n]:
+                fd = engine.halve(fd, r_prev)
+            row = CE._host(engine, fd)[0]
+            del fd
+        else:
+            row = CE._host(engine, f_cur[g])[0] if state[g] == "dev" else f_cur[g][0]
         v_groups.append((int(row[0]), int(row[1]), int(row[2])))
-    del f_cur, w_cur
+    del f_cur, w_cur, lazy_weights
     if use_dev:
-        engine.cp.get_default_memory_pool().free_all_blocks()
+        _free_pool_if_solo(engine)
+    if n >= 20:
+        _malloc_trim()
 
-    eq_ip = _eq_table_fp3(r_ip)
     if use_dev:
-        tb = _pair_sumcheck_terms(engine, engine.dev(B_grp.cells), engine.dev(eq_ip))
+        from . import field_gpu as FG
+        eq_ip_dev = engine.cp.ascontiguousarray(FG.GpuBackend.eq_table(list(r_ip)).T, dtype=engine.cp.uint64)
+        b_dev = B_grp.get_cells_dev(engine)
+        tb = _pair_sumcheck_terms(engine, b_dev, eq_ip_dev)
     else:
-        tb = _pair_sumcheck_terms(None, B_grp.cells, eq_ip)
+        eq_ip = _eq_table_fp3(r_ip)
+        b_cells = B_grp.get_cells()
+        tb = _pair_sumcheck_terms(None, b_cells, eq_ip)
+        del b_cells
     v_B = hadd(tb[0], tb[1])
     e_lib = libra_prefix
 
@@ -857,23 +1223,46 @@ def prove_multi_open(
         by_layer.setdefault(layout.inject_layer(g), []).append(g)
 
     if use_dev:
-        h_cur = engine.dev(B_grp.cells).copy()
-        wh_cur = engine.dev(eq_ip)
-        # At layer t=0, RS is linear: accumulate ALL t_g==0 groups into h_cur first and encode ONCE!
-        if n >= 24:
+        h_cur = b_dev
+        wh_cur = eq_ip_dev
+        del b_dev, eq_ip_dev
+        # Only evict resident codewords if free GPU VRAM is genuinely insufficient for Step-B encoding!
+        need_enc_bytes = (RATE << n) * 24 * 2 + (2 << 30)
+        try:
+            free_vram, _ = engine.cp.cuda.runtime.memGetInfo()
+        except Exception:
+            free_vram = 0
+        if CE.active_rendezvous() is None and n >= 24 and free_vram < need_enc_bytes:
             B_grp.release_device()
             for g in by_layer.get(0, ()):
                 groups[g].release_device()
-            engine.cp.get_default_memory_pool().free_all_blocks()
+            _free_pool_if_solo(engine)
         for g in by_layer.get(0, ()):
-            h_cur = _fp3_axpy_dev(engine, h_cur, engine.dev(groups[g].cells), theta_pows[g])
-        cur_code = CE.encode_codeword_dev(engine, h_cur)
+            gc_arr = groups[g].get_cells_dev(engine) if groups[g].dev_fn is not None else groups[g].get_cells()
+            if _b_div >= 8 and len(gc_arr) > (8 << 20) and groups[g].dev_fn is None:
+                step = 8 << 20
+                for off_g in range(0, len(gc_arr), step):
+                    end_g = min(len(gc_arr), off_g + step)
+                    g_sl = engine.dev(gc_arr[off_g:end_g])
+                    h_cur[off_g:end_g] = _fp3_axpy_dev(engine, h_cur[off_g:end_g], g_sl, theta_pows[g])
+                    del g_sl
+            else:
+                g_dev = engine.dev(gc_arr)
+                h_cur = _fp3_axpy_dev(engine, h_cur, g_dev, theta_pows[g])
+                del g_dev
+            del gc_arr
+        _free_pool_if_solo(engine)
+        # By the exact Basefold identity `fold4(RS(h_0), r_0, r_1) == RS(halve(halve(h_0, r_0), r_1))`,
+        # layer-0 encoding is deferred to `i = 1` (4x smaller NTT, 4x less VRAM, 0 `h_fold0` host copy!).
+        cur_code = None
+        if n >= 20:
+            _malloc_trim()
     else:
-        h_cur = B_grp.cells.copy()
+        h_cur = B_grp.get_cells().copy()
         wh_cur = eq_ip
         cur_code = B_grp.code_dev.copy()
         for g in by_layer.get(0, ()):
-            h_cur = _fp3_axpy_dev(None, h_cur, groups[g].cells, theta_pows[g])
+            h_cur = _fp3_axpy_dev(None, h_cur, groups[g].get_cells(), theta_pows[g])
             cur_code = _fp3_axpy_dev(None, cur_code, groups[g].code_dev, theta_pows[g])
 
     omega = CE.root_of_unity(layout.code_len)
@@ -887,22 +1276,24 @@ def prove_multi_open(
         if i % 2 == 0 and i > 0:
             t = i // 2
             inject_g = by_layer.get(t, ())
-            if inject_g and use_dev:
+            if inject_g and use_dev and not isinstance(fold_layers[t - 1], (np.ndarray, tuple)):
                 # Copy before in-place axpy so `fold_layers[t - 1]` keeps the exact pre-injection codeword!
                 cur_code = cur_code.copy()
             for g in inject_g:
                 tg = theta_pows[g]
                 g_code, eph = _ensure_code_dev(groups[g], engine if use_dev else None)
+                gc_arr = groups[g].get_cells_dev(engine) if use_dev else groups[g].get_cells()
                 if use_dev:
-                    h_cur = _fp3_axpy_dev(engine, h_cur, engine.dev(groups[g].cells), tg)
+                    h_cur = _fp3_axpy_dev(engine, h_cur, engine.dev(gc_arr), tg)
                     cur_code = _fp3_axpy_dev(engine, cur_code, g_code, tg)
                 else:
-                    h_cur = _fp3_axpy_dev(None, h_cur, groups[g].cells, tg)
+                    h_cur = _fp3_axpy_dev(None, h_cur, gc_arr, tg)
                     cur_code = _fp3_axpy_dev(None, cur_code, g_code, tg)
+                del gc_arr
                 if eph:
                     del g_code
                     if use_dev:
-                        engine.cp.get_default_memory_pool().free_all_blocks()
+                        _free_pool_if_solo(engine)
 
         vals = _pair_sumcheck_terms(engine if use_dev else None, h_cur, wh_cur)
         msg = enc3s(vals)
@@ -917,15 +1308,29 @@ def prove_multi_open(
             t = i // 2
             omega_t = pow(omega, 4 ** t, P)
             inv_w_t = pow(omega_t, P - 2, P)
-            if use_dev:
-                cur_code = engine.fold4(cur_code, inv_w_t, inv_iota, r_bf[2 * t], r_bf[2 * t + 1])
+            if engine is not None:
+                if cur_code is None:
+                    if t < layout.folds - 1:
+                        cur_code = CE.encode_codeword_auto(engine, h_cur)
+                else:
+                    cur_code = CE.fold4_auto(engine, cur_code, inv_w_t, inv_iota, r_bf[2 * t], r_bf[2 * t + 1])
                 if t < layout.folds - 1:
-                    lv = CE.merkle_levels_dev(engine, cur_code)
+                    lv = CE.merkle_levels_auto(engine, cur_code)
                     root_t = bytes(np.asarray(CE._host(engine, lv[-1][0]), dtype=np.uint8).tobytes())
                     out += root_t
                     transcript.absorb_bytes(root_t)
-                    fold_layers.append(cur_code)
-                    fold_trees.append(lv)
+                    if use_dev and _b_div >= 8 and int(cur_code.shape[0]) >= (1 << 25):
+                        # Store only the 14x smaller folded message cells (`2^{n-2}`, 384 MiB vs 5.37 GiB codeword+tree!)
+                        fold_layers.append(("cells", CE._host(engine, h_cur), root_t))
+                        fold_trees.append(None)
+                        del lv
+                    else:
+                        if use_dev and isinstance(cur_code, np.ndarray):
+                            cur_code = engine.dev(cur_code)
+                        fold_layers.append(cur_code)
+                        fold_trees.append(lv)
+                if cur_code is not None and use_dev and isinstance(cur_code, np.ndarray):
+                    cur_code = engine.dev(cur_code)
             else:
                 cur_tuples = [tuple(int(x) for x in row) for row in cur_code]
                 q_cur = len(cur_tuples) // 4
@@ -953,7 +1358,7 @@ def prove_multi_open(
     transcript.absorb_bytes(final_bytes)
     del h_cur, wh_cur, cur_code
     if use_dev:
-        engine.cp.get_default_memory_pool().free_all_blocks()
+        _free_pool_if_solo(engine)
 
     q_mask = (layout.code_len // 4) - 1
     positions = [int.from_bytes(transcript.squeeze_bytes(8), "little") & q_mask for _ in range(layout.queries)]
@@ -964,48 +1369,67 @@ def prove_multi_open(
         q_t = (layout.code_len >> (2 * t)) // 4
         layer_pos.append([p % q_t for p in layer_pos[-1]])
 
-    b_vals, b_paths = _open_group_queries(B_grp, layer_pos[0])
-    g_openings = [_open_group_queries(groups[g], layer_pos[layout.inject_layer(g)]) for g in range(G)]
-
     fold_openings = []
     for t in range(1, layout.folds):
-        q_t = (layout.code_len >> (2 * t)) // 4
         pos_t = layer_pos[t]
-        if use_dev:
-            vals_t, sibs_t = CE.open_rows(engine, fold_layers[t - 1], fold_trees[t - 1], pos_t)
+        fl_t = fold_layers[t - 1]
+        if isinstance(fl_t, tuple) and fl_t[0] == "cells":
+            _, h_cells_t, exp_root_t = fl_t
+            root_re_t, vals_t, paths_t = CE.commit_open_queries_dev(engine, h_cells_t, pos_t)
+            assert root_re_t == exp_root_t, f"recomputed fold layer {t} root mismatch"
+            fold_openings.append((vals_t, paths_t))
+        elif use_dev and not isinstance(fl_t, np.ndarray):
+            vals_t, sibs_t = CE.open_rows(engine, fl_t, fold_trees[t - 1], pos_t)
             depth_t = len(sibs_t)
             paths_t = [[bytes(sibs_t[d][q].tobytes()) for d in range(depth_t)] for q in range(layout.queries)]
             fold_openings.append((vals_t, paths_t))
         else:
-            code_t = fold_layers[t - 1]
+            code_t = fl_t
             lv_t = fold_trees[t - 1]
-            vals_t = np.empty((layout.queries, 4, 3), dtype=np.uint64)
-            paths_t = []
-            for q, p in enumerate(pos_t):
-                for k in range(4):
-                    vals_t[q, k] = code_t[p + k * q_t]
-                paths_t.append(merkle_path(lv_t, p))
+            vals_t, paths_t = _open_cpu_queries(code_t, lv_t, pos_t)
             fold_openings.append((vals_t, paths_t))
+    del fold_layers, fold_trees
+    if use_dev:
+        _free_pool_if_solo(engine)
 
-    # Serialize Q queries: for each q, layer t = 0..folds-1:
-    #   at t=0: B coset+path, then groups with inject_layer==0;
-    #   at t>0: fold_layer[t-1] coset+path, then groups with inject_layer==t.
-    for q in range(layout.queries):
-        for t in range(layout.folds):
-            if t == 0:
-                out += enc3s([tuple(int(x) for x in b_vals[q, k]) for k in range(4)])
-                for sib in b_paths[q]:
-                    out += sib
-            else:
-                fv, fp = fold_openings[t - 1]
-                out += enc3s([tuple(int(x) for x in fv[q, k]) for k in range(4)])
-                for sib in fp[q]:
-                    out += sib
-            for g in by_layer.get(t, ()):
-                gv, gp = g_openings[g]
-                out += enc3s([tuple(int(x) for x in gv[q, k]) for k in range(4)])
-                for sib in gp[q]:
-                    out += sib
+    # Open already-VRAM-resident groups first and release their VRAM BEFORE re-committing any spilled large group!
+    b_open = None
+    if B_grp.code_dev is not None and B_grp.levels_dev is not None:
+        b_open = _open_group_queries(B_grp, layer_pos[0])
+        if use_dev:
+            B_grp.release_device()
+            _free_pool_if_solo(engine)
+
+    g_openings: list = [None] * G
+    for g in range(G):
+        if groups[g].code_dev is not None and groups[g].levels_dev is not None:
+            g_openings[g] = _open_group_queries(groups[g], layer_pos[layout.inject_layer(g)])
+            if use_dev:
+                groups[g].release_device()
+    if use_dev:
+        _free_pool_if_solo(engine)
+
+    if b_open is None:
+        b_open = _open_group_queries(B_grp, layer_pos[0])
+    for g in range(G):
+        if g_openings[g] is None:
+            g_openings[g] = _open_group_queries(groups[g], layer_pos[layout.inject_layer(g)])
+
+    def encode_openings(values, paths):
+        if np.any(values >= np.uint64(P)):
+            raise ValueError("noncanonical field limb")
+        rows = np.ascontiguousarray(values, dtype="<u8").view(np.uint8).reshape(len(values), 96)
+        return [row.tobytes() + b"".join(path) for row, path in zip(rows, paths)]
+
+    # Interleave the encoded openings in wire order: query, layer, injected group.
+    layer_rows = []
+    encoded_groups = [encode_openings(values, paths) for values, paths in g_openings]
+    for t, (values, paths) in enumerate([b_open, *fold_openings]):
+        parts = [encode_openings(values, paths)]
+        parts.extend(encoded_groups[g] for g in by_layer.get(t, ()))
+        layer_rows.append([b"".join(row) for row in zip(*parts)])
+    for query in zip(*layer_rows):
+        out.extend(b"".join(query))
 
     assert len(out) == layout.proof_bytes, (len(out), layout.proof_bytes)
     return bytes(out)

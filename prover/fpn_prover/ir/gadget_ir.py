@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Callable
 
-from flashprove_next.field import P
+from ..backend.field import P
 
 
 AUX_BITS = 7      # one relation-4 limb: an auxiliary wire of 7k bits costs 1 + k variables, no tightening

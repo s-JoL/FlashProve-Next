@@ -461,3 +461,195 @@ extern "C" __global__ void merkle_layer_blake2b(const unsigned char* in, unsigne
     for (int k = 0; k < 64; ++k) block[1 + k] = in[64 * i + k];
     blake2b256_one_block(block, 65, out + 32 * i);
 }
+
+// ---------------------------------------------------------------------------- C4 fused rate-1/8 LDE pipeline
+// Same values as `mobius_stage` x log2(n) + zero-padded length-8n NTT, with fewer global passes:
+//   1. `mobius_pass` (s, m, c): stages s .. s+m-1 of the hypercube -> monomial (zeta^-1) transform on
+//      2^m-cell shared-memory tiles (tile layout exactly as `bailey_pass`: idx = lo + (x << s) + (hi << (s+m)),
+//      2^c consecutive lo per block); the stages commute, so any pass split is bit-identical.
+//   2. `lde_coset_rows`: for an (n, 3) coefficient vector f and L = 8 n, codeword position j = 8 i + k is
+//      code[8 i + k] = sum_c f_c w_L^((8 i + k) c) = NTT_n(f_c w_L^(k c))[i] (w_n = w_L^8), so the 8 coset
+//      rows Y_k[c] = f_c * w_L^(k c) (per limb) are formed once (w_L^c = thi[c >> lo_bits] * tlo[c & mask])
+//      and transformed by length-n `bailey_pass` NTTs (no 7n zero padding, no length-8n bit-reversal gather).
+//   3. `lde_interleave`: code[b][8 i + k][l] = NTT(Y_{b,l,k})[i] through a shared-memory transpose tile.
+// Rows layout of steps 2-3: row (b * 3 + l) * 8 + k, length n.  Grid conventions are given per kernel.
+extern "C" __global__ void mobius_pass(Cubic* data, int log_n, int s, int m, int c) {
+    extern __shared__ Word tile[];
+    Cubic* t = reinterpret_cast<Cubic*>(tile);
+    const size_t n = size_t(1) << log_n;
+    const size_t row = blockIdx.y;
+    const unsigned cols = 1u << c, size = 1u << m;
+    const size_t group = blockIdx.x;
+    const size_t lo0 = (group & ((size_t(1) << (s - c)) - 1)) << c;
+    const size_t hi = group >> (s - c);
+    const size_t base = row * n + lo0 + (hi << (s + m));
+    for (unsigned e = threadIdx.x; e < (size << c); e += blockDim.x) {
+        unsigned col = e & (cols - 1), x = e >> c;
+        t[e] = data[base + col + (size_t(x) << s)];
+    }
+    __syncthreads();
+    for (int u = 0; u < m; ++u) {
+        const unsigned half = 1u << u;
+        for (unsigned j = threadIdx.x; j < ((size >> 1) << c); j += blockDim.x) {
+            unsigned col = j & (cols - 1), jj = j >> c;
+            unsigned off = jj & (half - 1);
+            unsigned i = 2 * (jj - off) + off;
+            unsigned ia = (i << c) + col, ib = ((i + half) << c) + col;
+            t[ib] = sub(t[ib], t[ia]);
+        }
+        __syncthreads();
+    }
+    for (unsigned e = threadIdx.x; e < (size << c); e += blockDim.x) {
+        unsigned col = e & (cols - 1), x = e >> c;
+        data[base + col + (size_t(x) << s)] = t[e];
+    }
+}
+
+// Grid: (ceil(n / block), B).  coeffs (B, n) Cubic -> rows (B, 3, 8, n) Words.
+extern "C" __global__ void lde_coset_rows(
+    const Cubic* coeffs, Word* rows, const Word* tlo, const Word* thi, int log_n, int lo_bits
+) {
+    const size_t n = size_t(1) << log_n;
+    const size_t t = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (t >= n) return;
+    // Rows are written in bit-reversed order (row position t holds coefficient c = brev(t)), so the length-n
+    // DIT NTT runs every Bailey pass in place on natural tiles (no scattered bit-reversal gather).
+    const size_t c = log_n ? (size_t)(__brev((unsigned)t) >> (32 - log_n)) : 0;
+    const size_t b = blockIdx.y;
+    const Cubic f = coeffs[b * n + c];
+    const Word w = mul(thi[c >> lo_bits], tlo[c & ((size_t(1) << lo_bits) - 1)]);
+    Word* r0 = rows + (b * 3) * 8 * n + t;
+    Word p = 1;
+    for (int k = 0; k < 8; ++k) {
+        r0[(0 * 8 + k) * n] = k ? mul(f.a, p) : f.a;
+        r0[(1 * 8 + k) * n] = k ? mul(f.b, p) : f.b;
+        r0[(2 * 8 + k) * n] = k ? mul(f.c, p) : f.c;
+        p = k ? mul(p, w) : w;
+    }
+}
+
+// Grid: (n / LDE_TI, B), block LDE_TI * 4 threads.  nt rows (B, 3, 8, n) -> code (B, 8 n) Cubic.
+constexpr unsigned LDE_TI = 64;
+extern "C" __global__ void lde_interleave(const Word* nt, Cubic* code, int log_n) {
+    __shared__ Word tt[24 * LDE_TI];
+    const size_t n = size_t(1) << log_n;
+    const size_t b = blockIdx.y;
+    const size_t i0 = size_t(blockIdx.x) * LDE_TI;
+    const Word* src = nt + b * 24 * n;
+    for (unsigned e = threadIdx.x; e < 24 * LDE_TI; e += blockDim.x) {
+        unsigned r = e / LDE_TI, ii = e % LDE_TI;          // r = l * 8 + k
+        tt[e] = src[size_t(r) * n + i0 + ii];
+    }
+    __syncthreads();
+    Cubic* dst = code + b * 8 * n + 8 * i0;
+    for (unsigned e = threadIdx.x; e < 8 * LDE_TI; e += blockDim.x) {
+        unsigned ii = e >> 3, k = e & 7;                     // output cell 8 (i0 + ii) + k
+        Cubic v = {tt[(0 * 8 + k) * LDE_TI + ii], tt[(1 * 8 + k) * LDE_TI + ii], tt[(2 * 8 + k) * LDE_TI + ii]};
+        dst[e] = v;
+    }
+}
+
+// Batched coset leaves straight from natural-order codewords (B, 4 quarter): grid (ceil(quarter / block), B);
+// leaf b * quarter + j = B256(0x00 || enc(code_b[j]) || ... || enc(code_b[j + 3 quarter])) (== interleaved layout).
+extern "C" __global__ void merkle_leaf_blake2b_batch(const Cubic* code, unsigned char* out, size_t quarter) {
+    size_t j = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (j >= quarter) return;
+    const size_t b = blockIdx.y;
+    code += b * 4 * quarter;
+    out += 32 * b * quarter;
+    unsigned char block[128];
+    for (int i = 0; i < 128; ++i) block[i] = 0;
+    for (int k = 0; k < 4; ++k) {
+        Cubic c = code[j + k * quarter];
+        Word limbs[3] = {c.a, c.b, c.c};
+        for (int l = 0; l < 3; ++l)
+            for (int bb = 0; bb < 8; ++bb) block[1 + 24 * k + 8 * l + bb] = (unsigned char)(limbs[l] >> (8 * bb));
+    }
+    blake2b256_one_block(block, 97, out + 32 * j);
+}
+
+// ---------------------------------------------------------------------------- C4 device-side group assembly
+// Packed PCS group cells are assembled on the device from compact per-vector witness data, so the prover never
+// materializes 24 B/cell host `(2^n, 3)` arrays.  Blinding tails are uniform F_p^3 cells from a ChaCha20 stream
+// keyed by a fresh 256-bit OS-CSPRNG group key: cell j of stream s uses blocks (counter 2j, 2j+1, nonce (s, 'FPN2',
+// 'TAIL')); element k reduces the 192-bit little-endian word w[6k..6k+5] modulo P (statistical distance <= 2^-128).
+// Regeneration with the same key is bit-identical, so committed cells can be rebuilt on demand.
+__device__ inline unsigned rotl32(unsigned x, int n) { return (x << n) | (x >> (32 - n)); }
+
+__device__ void chacha20_block(const unsigned* key, unsigned counter, unsigned n0, unsigned n1, unsigned n2,
+                               unsigned* out) {
+    unsigned s[16] = {0x61707865u, 0x3320646eu, 0x79622d32u, 0x6b206574u,
+                      key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+                      counter, n0, n1, n2};
+    unsigned x[16];
+    for (int i = 0; i < 16; ++i) x[i] = s[i];
+#define FPN_QR(a, b, c, d) \
+    x[a] += x[b]; x[d] ^= x[a]; x[d] = rotl32(x[d], 16); \
+    x[c] += x[d]; x[b] ^= x[c]; x[b] = rotl32(x[b], 12); \
+    x[a] += x[b]; x[d] ^= x[a]; x[d] = rotl32(x[d], 8);  \
+    x[c] += x[d]; x[b] ^= x[c]; x[b] = rotl32(x[b], 7);
+    for (int r = 0; r < 10; ++r) {
+        FPN_QR(0, 4, 8, 12) FPN_QR(1, 5, 9, 13) FPN_QR(2, 6, 10, 14) FPN_QR(3, 7, 11, 15)
+        FPN_QR(0, 5, 10, 15) FPN_QR(1, 6, 11, 12) FPN_QR(2, 7, 8, 13) FPN_QR(3, 4, 9, 14)
+    }
+#undef FPN_QR
+    for (int i = 0; i < 16; ++i) out[i] = x[i] + s[i];
+}
+
+__device__ inline Word red64(Word a) { return a >= Prime ? a - Prime : a; }
+
+__device__ Cubic chacha_tail_cell(const unsigned* key, unsigned stream, unsigned long long j) {
+    unsigned w[32];
+    chacha20_block(key, (unsigned)(2 * j), stream, 0x32504e46u, 0x4c494154u, w);
+    chacha20_block(key, (unsigned)(2 * j + 1), stream, 0x32504e46u, 0x4c494154u, w + 16);
+    const Word r1 = 0xffffffffULL;                 // 2^64 mod P
+    const Word r2 = Prime - 0x100000000ULL;        // 2^128 mod P
+    Word e[3];
+    for (int k = 0; k < 3; ++k) {
+        const unsigned* q = w + 6 * k;
+        Word a0 = (Word)q[0] | ((Word)q[1] << 32);
+        Word a1 = (Word)q[2] | ((Word)q[3] << 32);
+        Word a2 = (Word)q[4] | ((Word)q[5] << 32);
+        e[k] = add(add(red64(a0), mul(red64(a1), r1)), mul(red64(a2), r2));
+    }
+    return {e[0], e[1], e[2]};
+}
+
+// Grid: ceil(n_cells / block); cells[t] = group cell start + t.  Vector table (sorted by offset): voff, vsz, vnd (data cells), vtail (tail start),
+// vkind (0 = signed int64 data, 2 = canonical uint64 data, 1 = Fp3 data), vds (data start in bdata / edata).
+extern "C" __global__ void assemble_group_cells(
+    Cubic* cells, unsigned long long start, unsigned long long n_cells, const long long* voff, const long long* vsz, const long long* vnd,
+    const long long* vtail, const long long* vkind, const long long* vds, int nvec, const long long* bdata,
+    const Cubic* edata, const unsigned* key
+) {
+    unsigned long long t = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n_cells) return;
+    const unsigned long long i = start + t;
+    int lo = 0, hi = nvec - 1, v = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if ((unsigned long long)voff[mid] <= i) { v = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    Cubic out = {0, 0, 0};
+    if (v >= 0) {
+        unsigned long long j = i - (unsigned long long)voff[v];
+        if (j < (unsigned long long)vsz[v]) {
+            unsigned long long tail = (unsigned long long)vtail[v];
+            unsigned long long nd = (unsigned long long)vnd[v];
+            if (nd > tail) nd = tail;
+            if (j < nd) {
+                long long kind = vkind[v];
+                if (kind == 1) {
+                    out = edata[vds[v] + j];
+                } else {
+                    long long x = bdata[vds[v] + j];
+                    if (kind == 2) out.a = (Word)x;
+                    else out.a = x < 0 ? (Word)x + Prime : (Word)x;
+                }
+            } else if (j >= tail) {
+                out = chacha_tail_cell(key, (unsigned)v, j - tail);
+            }
+        }
+    }
+    cells[t] = out;
+}

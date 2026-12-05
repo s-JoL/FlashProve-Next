@@ -11,7 +11,7 @@ import hashlib
 import struct
 from dataclasses import dataclass
 
-from flashprove_next.field import P
+from .field import P
 
 # ----------------------------------------------------------------------------- Fp3 codec
 def enc3(a):

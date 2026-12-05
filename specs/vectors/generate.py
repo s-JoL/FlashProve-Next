@@ -7,8 +7,9 @@
     python3.14 specs/vectors/generate.py --check    # fail unless the committed files regenerate byte-identically
     python3.14 specs/vectors/generate.py --only=fpn2_folded_vec_bound.json[,...]   # (re)generate / check just those
 
-Expected values for Fp / Fp3 / Poseidon2 are computed by the prover package ``flashprove_next`` (the existing
-implementation) and BLAKE2b expectations by Python's ``hashlib``; the detached reference verifier
+Expected values for Fp / Fp3 / Poseidon2 are computed by the prover backend (``prover/fpn_prover/backend/field.py``
+and ``poseidon2.py``; the length-in-capacity sponge and dense Merkle helpers below are thin harness wrappers over its
+permutation / compression) and BLAKE2b expectations by Python's ``hashlib``; the detached reference verifier
 ``verifier/python/fpn_verify_ref`` must agree with every one of them (asserted here and again in both test suites).
 Relation-1 containers are built by a small harness prover living only in this script; relation-3
 containers (`fpn2_folded_gkr.json`) by the real backend prover `prover/fpn_prover/backend/zk_lookup.py`
@@ -22,8 +23,8 @@ import json
 import os
 import sys
 
-os.environ["FPN_NO_NATIVE"] = "1"          # never build/load the native .so inside flashprove_next/
-sys.dont_write_bytecode = True             # leave no __pycache__ behind in flashprove_next/
+os.environ["FPN_NO_NATIVE"] = "1"          # pure-NumPy prover field: never load the optional native .so
+sys.dont_write_bytecode = True             # leave no __pycache__ behind in the source tree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -31,9 +32,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "verifier", "python"))
 
 import numpy as np                                                    # noqa: E402
-from flashprove_next import field as OF                               # noqa: E402
-from flashprove_next import poseidon2 as OP                           # noqa: E402
-from flashprove_next import state_zk as OS                            # noqa: E402
+from prover.fpn_prover.backend import field as OF                     # noqa: E402
+from prover.fpn_prover.backend import poseidon2 as OP                 # noqa: E402
 
 from fpn_verify_ref import field as F                                 # noqa: E402
 from fpn_verify_ref import poseidon2 as P2                            # noqa: E402
@@ -44,6 +44,37 @@ from fpn_verify_ref.verify import verify_result                       # noqa: E4
 
 P = F.P
 assert P == OF.P
+
+
+# --------------------------------------------------------------------- harness wrappers over the prover Poseidon2
+def _op_sponge_msg(msg, domain):
+    """Length-in-capacity sponge (lane 8 = len, lane 10 = domain, lane 11 = TAG_SPONGE) on ``OP.permute``; the
+    message is zero-padded to max(1, ceil(len / 8)) rate-8 blocks."""
+    msg = [int(x) % P for x in msg]
+    nb = max(1, (len(msg) + 7) // 8)
+    st = [0] * 12
+    st[8], st[10], st[11] = len(msg) % P, domain % P, OP.TAG_SPONGE
+    msg = msg + [0] * (8 * nb - len(msg))
+    for b in range(nb):
+        st = [(st[k] + msg[8 * b + k]) % P if k < 8 else st[k] for k in range(12)]
+        st = [int(v) for v in OP.permute(np.array(st, dtype=np.uint64).reshape(12, 1))[:, 0]]
+    return tuple(st[:4])
+
+
+def _op_merkle_root_dense(leaves):
+    """leaves: (4, n), n a power of two -> root 4-tuple, by repeated ``OP.compress`` of sibling pairs."""
+    lv = leaves
+    while lv.shape[1] > 1:
+        lv = OP.compress(lv[:, 0::2], lv[:, 1::2])
+    return tuple(int(v) for v in np.asarray(lv)[:, 0])
+
+
+def _op_verify_path(root, leaf, idx, path):
+    cur = leaf
+    for sib in path:
+        cur = OP.compress1(sib, cur) if idx & 1 else OP.compress1(cur, sib)
+        idx >>= 1
+    return cur == tuple(root)
 
 
 def hx(x):
@@ -200,20 +231,20 @@ def gen_poseidon2(rng):
     sm = []
     for ln, dom in ((0, 33), (1, 64), (7, 34), (8, 35), (9, 64), (17, 38)):
         msg = [rng.fp() for _ in range(ln)]
-        exp = tuple(OS.sponge(msg, dom))
+        exp = _op_sponge_msg(msg, dom)
         assert exp == P2.sponge_msg(msg, dom)
         sm.append({"msg": hd(msg), "domain": dom, "out": hd(exp)})
 
     mk = []
     for depth in (0, 1, 3, 4):
         leaves = [P2.leaf_digest(rng.fp()) for _ in range(1 << depth)]
-        exp, _ = OP.merkle_root_dense(np.array(leaves, dtype=np.uint64).T)
+        exp = _op_merkle_root_dense(np.array(leaves, dtype=np.uint64).T)
         root, levels = P2.merkle_root(leaves)
         assert tuple(exp) == root
         paths = []
         for idx in range(1 << depth):
             pth = P2.merkle_path(levels, idx)
-            assert OP.verify_path(root, leaves[idx], idx, pth) and P2.verify_path(root, leaves[idx], idx, pth)
+            assert _op_verify_path(root, leaves[idx], idx, pth) and P2.verify_path(root, leaves[idx], idx, pth)
             paths.append({"idx": idx, "path": [hd(s) for s in pth]})
         mk.append({"leaves": [hd(x) for x in leaves], "root": hd(root), "paths": paths[:4]})
     return {"permute": perm, "compress": comp, "sponge_blocks": sb, "sponge_msg": sm, "merkle": mk,
@@ -435,7 +466,7 @@ def folded_offsets(lay):
 
 def gen_folded():
     from fpn_verify_ref.folded_gkr import layout_of
-    from flashprove_next.field import ONE as HONE, ZERO as HZERO, hadd as HADD
+    from prover.fpn_prover.backend.field import ONE as HONE, ZERO as HZERO, hadd as HADD
     from prover.fpn_prover.backend import zk_lookup as ZL
     from prover.fpn_prover.backend.fpn2 import Layout
 
@@ -670,7 +701,7 @@ def air_small_program(tamper=False):
 
 def gen_folded_air():
     from fpn_verify_ref.folded_air import layout_of as air_layout_of
-    from flashprove_next.field import ONE as HONE, ZERO as HZERO, hadd as HADD
+    from prover.fpn_prover.backend.field import ONE as HONE, ZERO as HZERO, hadd as HADD
     from prover.fpn_prover.backend import folded_air as FA
     from prover.fpn_prover.circuit import lower as LW
 
@@ -880,7 +911,7 @@ def vec_offsets(lay):
 
 def gen_folded_vec():
     from fpn_verify_ref.folded_vec import layout_of as vec_layout_of
-    from flashprove_next.field import ONE as HONE, hadd as HADD
+    from prover.fpn_prover.backend.field import ONE as HONE, hadd as HADD
     from prover.fpn_prover.backend import folded_vec as FV
 
     drbg = DRBG(b"FPN2 folded-vec vectors v1")
@@ -1045,7 +1076,7 @@ def bound_offsets(lay):
 
 def gen_folded_vec_bound():
     from fpn_verify_ref.folded_vec_bound import layout_of as bound_layout_of
-    from flashprove_next.field import ONE as HONE, hadd as HADD
+    from prover.fpn_prover.backend.field import ONE as HONE, hadd as HADD
     from prover.fpn_prover.backend import folded_vec as FV
     from prover.fpn_prover.backend import folded_vec_bound as FB
 

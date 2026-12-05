@@ -12,7 +12,7 @@ from typing import Optional, Sequence
 from .ports import CaptureError, CaptureLayout, CaptureOptions, CaptureTier, ModelDims
 from .ring import CpuRingBackend, RingOverflowError, Span, StagingRing
 from .sink import AsyncDmaSink, Segment, StepRecord
-from .store import PageStore
+from .store import PageStore, block_hash_chain
 
 __all__ = ["CaptureConfig", "CaptureSession", "StepHandle"]
 
@@ -38,11 +38,19 @@ class CaptureConfig:
     retain_payload: bool = True              # False = count-only measurement mode (bench); never for proving
     enabled: bool = True
     copy_workers: int = 4
+    enforce_tier_ring_cap: bool = True       # set False on 80GB+ GPUs to size ring from ResourceBudget
+    # v2.1 online-capture switches (A/B toggles; each falls back to the legacy path when unavailable)
+    pinned_page_pool: bool = True            # R1: cudaHostRegister the page arena once + DMA whole pages straight into it
+    zero_gil_doorbell: bool = True           # R2: cudaLaunchHostFunc(sem_post) doorbell instead of a 10 kHz GIL poll
+    side_stream_taps: bool = False           # R4: fork tap kernels onto a side stream inside CUDA-graph capture
+    side_stream_eager: bool = False          # R4: also fork in eager forwards (costs Python per tap; off by default)
 
     def options(self) -> CaptureOptions:
         return CaptureOptions(self.tier, self.include_h_mid, self.capture_norm_outputs, self.capture_act)
 
     def ring_cap_mib(self) -> int:
+        if not self.enforce_tier_ring_cap:
+            return int(self.ring_mib)
         return min(self.ring_mib, TIER_RING_CAP_MIB[self.tier])
 
     @classmethod
@@ -76,15 +84,29 @@ class CaptureSession:
             be = CpuRingBackend(rows, layout.row_u16)
         elif backend == "cuda":
             from .ring import CudaRingBackend
-            be = CudaRingBackend(rows, layout.row_u16, device=device, dma_chunk_mib=config.dma_chunk_mib)
+            be = CudaRingBackend(rows, layout.row_u16, device=device, dma_chunk_mib=config.dma_chunk_mib,
+                                 side_stream_taps=config.side_stream_taps, side_stream_eager=config.side_stream_eager)
         else:
             raise CaptureError(f"unknown backend {backend!r}")
         ring = StagingRing(be)
         ring.require_step_capacity(config.max_batched_tokens)       # fail at configuration time, not mid-serving
         store = PageStore(layout, layer_group_size=config.layer_group_size,
                           max_bytes=None if config.page_store_mib is None else config.page_store_mib << 20,
-                          retain_payload=config.retain_payload)
-        sink = AsyncDmaSink(ring, store, max_inflight=config.max_inflight_dma, copy_workers=config.copy_workers)
+                          retain_payload=config.retain_payload,
+                          defer_pretouch=True)
+        sink = AsyncDmaSink(ring, store, max_inflight=config.max_inflight_dma, copy_workers=config.copy_workers,
+                            direct_pages=config.pinned_page_pool,
+                            wake_mode="doorbell" if config.zero_gil_doorbell else "poll")
+        store.pretouch_buffers(sink._copy_pool)
+        if config.pinned_page_pool:
+            if backend == "cuda":
+                from .native import cudart
+
+                rt = cudart()
+                if rt is not None:
+                    store.register_pool(rt.host_register, rt.host_unregister)   # one call; failure = legacy path
+            else:
+                store.allow_unpinned_direct = True                               # host mock: no page-locking needed
         return cls(layout, ring, store, sink, config)
 
     # ---------------------------------------------------------------------------------------------------- requests
@@ -96,8 +118,11 @@ class CaptureSession:
         self.scheduled[request_id] = len(prefix_tokens)
         if prefix_tokens:
             try:
-                h.mount_prefix(prefix_tokens)
-            except CaptureError as e:
+                if len(prefix_tokens) % 16 == 0 and all(self.store.has(bh) for bh in block_hash_chain(h.root, prefix_tokens)):
+                    h.mount_prefix(prefix_tokens)
+                else:
+                    h.defer_mount_prefix(prefix_tokens)
+            except (CaptureError, ValueError) as e:
                 h.poison(f"prefix mount failed: {e}")
 
     def finish_requests(self, request_ids: Sequence[str]) -> None:
@@ -131,12 +156,14 @@ class CaptureSession:
         for item in segments:
             if len(item) == 3:
                 rid, nrows, pos0 = item
-                segs.append(Segment(rid, r0, int(nrows), (), pos_start=int(pos0)))
+                phase = self.scheduled.get(rid, 0) % 16
+                segs.append(Segment(rid, r0, int(nrows), (), pos_start=int(pos0), page_phase=phase))
                 self.scheduled[rid] = self.scheduled.get(rid, 0) + int(nrows)
                 r0 += int(nrows)
             else:
                 rid, toks = item
-                segs.append(Segment(rid, r0, len(toks), tuple(int(x) for x in toks)))
+                phase = self.scheduled.get(rid, 0) % 16
+                segs.append(Segment(rid, r0, len(toks), tuple(int(x) for x in toks), page_phase=phase))
                 self.scheduled[rid] = self.scheduled.get(rid, 0) + len(toks)
                 r0 += len(toks)
         return StepHandle(span, StepRecord(span, tuple(segs)))
@@ -144,7 +171,9 @@ class CaptureSession:
     def end_step(self, step: StepHandle, ready_token: object = None) -> None:
         """The step's taps are enqueued (``ready_token`` = device event): hand the span to the sink."""
         self.ring.mark_ready(step.span.end)
-        rec = step.record if ready_token is None else StepRecord(step.record.span, step.record.segments, ready_token, step.record.finish)
+        rec = step.record if ready_token is None else StepRecord(
+            step.record.span, step.record.segments, ready_token, step.record.finish, step.record.mounts,
+        )
         self.sink.submit(rec)
 
     # --------------------------------------------------------------------------------------------------- mock path
@@ -178,3 +207,5 @@ class CaptureSession:
 
     def close(self) -> None:
         self.sink.stop()
+        if not self.sink.pending:
+            self.store.close()        # cudaHostUnregister only once no DMA can still target the arena

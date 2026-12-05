@@ -30,7 +30,7 @@ multiplicities `mult` and range flags `flag`.
 import secrets
 from dataclasses import dataclass
 
-from flashprove_next.field import ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hsub, lagrange_eval
+from .field import ONE, P, ZERO, eq1, hadd, hf, hinv, hmul, hsub, lagrange_eval
 
 from . import folded_pcs as pcs
 from . import frac_logup_gkr as gkr
@@ -682,7 +682,7 @@ def _np():
 
 
 def _cpu():
-    from flashprove_next.field import CPU
+    from .field import CPU
     return CPU
 
 
@@ -865,7 +865,7 @@ def leaves_np(layout, Fa, Ca, beta, gamma):
 
 def _escale(a, c):
     """(3, m) times an F_p3 scalar (native ext_scale when available, else ONE ext_mul against a repeated constant)."""
-    from flashprove_next.field import _c, _pts, native, ptr
+    from .field import _c, _pts, native, ptr
     np = _np()
     lib = native()
     if lib is not None and a.ndim == 2 and a.shape[0] == 3:
@@ -892,7 +892,7 @@ def _small_folds(col, count):
 
 
 def _gkr_round_np(columns, alpha):
-    from flashprove_next.field import _c, _pts, native, ptr
+    from .field import _c, _pts, native, ptr
     X, np = _cpu(), _np()
     lib = native()
     if lib is not None and columns[0].shape[1] >= 2:
@@ -1354,7 +1354,7 @@ def claim_functionals(layout, rec):
 
 
 def _eq_table_np(point):
-    from flashprove_next.field import CPU
+    from .field import CPU
     return CPU.eq_table(list(point))
 
 
@@ -1371,7 +1371,7 @@ def pcs_functionals(layout, rec):
     for i, row in enumerate(rows):                        # G[4y + k] = F[y] + (public C terms) for every k
         arr = np.array(row, dtype=np.uint64).T.reshape(3, size, 4)
         acc = arr[:, :, 0]
-        from flashprove_next.field import CPU
+        from .field import CPU
         for k in range(1, 4):
             acc = CPU.eadd(acc, arr[:, :, k])
         yield (f"pcs_round_{i // 3}_{i % 3}" if i < 3 * (n + 2) else "pcs_final", acc)
@@ -1423,7 +1423,7 @@ class Coordinates:
 def _fp3_columns(row, cells):
     """(3, 3 * len(cells)) block: for each F_p3 cell x the columns of f, f u, f u^2 (u^3 = 2)."""
     import numpy as np
-    from flashprove_next.field import CPU
+    from .field import CPU
     idx = np.asarray(cells, dtype=np.int64)
     f0, f1, f2 = row[0][idx], row[1][idx], row[2][idx]
     t1, t2 = CPU.add(f1, f1), CPU.add(f2, f2)
@@ -1497,7 +1497,7 @@ def fp_rank_split(matrix, nb):
 def _fp_rank_split_numpy(matrix, nb):
     """Pure NumPy fallback (small matrices only)."""
     import numpy as np
-    from flashprove_next.field import CPU
+    from .field import CPU
     a = matrix.copy()
     rows, cols = a.shape
     rank = rank_b = 0

@@ -1,0 +1,35 @@
+{
+  "export_redaction_note": "Private host alias, container hostname, and local filesystem paths were redacted for public release export; no measured values were modified.",
+  "milestone": "C1 (analysis)",
+  "machine": "rtx6000d-host",
+  "git_rev": "3e0c64c",
+  "model": "Qwen3-4B",
+  "script": "per-draw detectability of single-projection int4 (per-row / group-1024 symmetric, as C1 A3) on Qwen3-4B, all 36 layers degraded, C1 prompt (55 positions); a drawn FFN item (t, l, one t_o = 8 row tile of d_ff) catches gate/up int4 iff some |a'_i - a_i| > 96 LSB of the slot's i14 grid (swiglu tolerance of llm_v3_moe); down uses the same grid model on y (residual weld tolerance not modelled exactly)",
+  "per_projection": [
+    {
+      "proj": "up_proj",
+      "per_draw_catch_prob": 0.2016,
+      "miss_prob_m_mlp_8_dev": 0.1651,
+      "miss_prob_m_mlp_84_hash_grade_40": 6.13e-09,
+      "frac_coords_over_tol": 0.03677,
+      "mean_rel_maxerr": 0.1915
+    },
+    {
+      "proj": "gate_proj",
+      "per_draw_catch_prob": 0.1696,
+      "miss_prob_m_mlp_8_dev": 0.2262,
+      "miss_prob_m_mlp_84_hash_grade_40": 1.67e-07,
+      "frac_coords_over_tol": 0.02642,
+      "mean_rel_maxerr": 0.1785
+    },
+    {
+      "proj": "down_proj",
+      "per_draw_catch_prob": 0.7378,
+      "miss_prob_m_mlp_8_dev": 2.23e-05,
+      "miss_prob_m_mlp_84_hash_grade_40": 1.46e-49,
+      "frac_coords_over_tol": 0.34549,
+      "mean_rel_maxerr": 0.2093
+    }
+  ],
+  "finding": "Under the unified circuit the dense FFN's gate / up outputs are not captured (the fused-MoE capture boundary exposes only the down-projection input a); the circuit recomputes g, u from committed weights and checks the engine's a against act(g, u) on ONE drawn t_o-row tile per FFN item with a coarse per-vector i14 grid. Int4 on gate / up therefore corrupts only ~3% of a's coordinates above tolerance (Qwen3's heavy-tailed activations put most coordinates far below the vector max), i.e. a bad-block fraction sigma ~ 0.17-0.20 < 1/2: outside the HASH_GRADE_40 sigma = 1/2 guarantee. At the public development profile (m_mlp = 8) a single proof misses int4 up_proj with probability ~0.17 (observed: C1 A3d escaped once at 3e0c64c, VERIFIED by all three verifiers); at m_mlp = 84 the model gives ~2^-27, not 2^-40. Remedy belongs to v2.1 (fine grid / per-row relative boxes, or committed gate/up taps for dense layers)."
+}

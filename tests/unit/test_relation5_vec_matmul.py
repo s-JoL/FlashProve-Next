@@ -14,7 +14,7 @@ import unittest
 
 import numpy as np
 
-from flashprove_next.field import ONE, P, hadd, hmul
+from fpn_prover.backend.field import ONE, P, hadd, hmul
 from fpn_prover.backend import cuda_engine as CE
 from fpn_prover.backend import folded_vec as FV
 from fpn_prover.backend.fpn2 import FOLDED_VEC_N16_V1, FOLDED_VEC_N22_V1, profile_id

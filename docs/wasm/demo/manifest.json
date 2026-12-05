@@ -1,0 +1,59 @@
+{
+  "format": "FPN2 Relation 2 v2 (CircuitDesc v2, FPN2PUB public inputs)",
+  "profile": "fpn2-llm-std-v1",
+  "queries": 128,
+  "circuit": "demonstration circuit: 12 public tokens bound by Horner + counter, product gate, 6-bit range lookup (not an LLM forward pass)",
+  "circuit_root": "e01aadad9c9444b1766d89b1f618c52022fd975c274a344546d02c1b43b7d28f",
+  "stmt_digest": "a5f76f815f4e320aa8fa086e6df826cb38fcb0fa9c6b1ed492c91fc1ea72ab34",
+  "stmt_domain": "FPN2-WEB-DEMO-v1",
+  "public_tokens": [
+    17,
+    42,
+    5,
+    63,
+    8,
+    31,
+    0,
+    26,
+    50,
+    12,
+    39,
+    7
+  ],
+  "container_bytes": 8388608,
+  "body_used_bytes": 664608,
+  "sha256": {
+    "proof.fpn2": "f263b05aa2bcf2c502c2b83d9dafe47481f06eff68b54596b3908bc3a9424ae0",
+    "proof.fpn2.gz": "174e15a79f2e1d77b2cde2e3649e7340e4f99309246f118a5a13695a8f8f526b",
+    "desc.bin": "7218c8600d02e5d0433adc3ca3219056bec419d6660965c9adae7597994c64cd",
+    "pub.bin": "70b46e62b954d2c8996f8bcb2e071e4350ca215afff99a00eb8be8ec3691f105"
+  },
+  "sizes": {
+    "proof.fpn2.gz": 440061,
+    "desc.bin": 1685,
+    "pub.bin": 120
+  },
+  "tamper": [
+    {
+      "id": "root",
+      "label": "phase-1 commitment root (group 0)",
+      "offset": 199,
+      "xor": 1,
+      "expect": "E_GKR"
+    },
+    {
+      "id": "sumcheck",
+      "label": "constraint sumcheck message",
+      "offset": 6000,
+      "xor": 1,
+      "expect": "E_SUMCHECK"
+    },
+    {
+      "id": "padding",
+      "label": "zero padding (last byte)",
+      "offset": 8388607,
+      "xor": 1,
+      "expect": "E_PADDING"
+    }
+  ]
+}

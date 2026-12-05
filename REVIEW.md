@@ -1,95 +1,177 @@
 # Reviewer Guide (`REVIEW.md`)
 
-This guide shows how to evaluate **FlashProve-Next** (`v1.0.0`) on an ordinary laptop in minutes: how to verify fixed `8 MiB` `FPN2` containers with our zero-dependency Rust verifier (`~10 ms`) and real `Qwen3-0.6B` API proofs on CPU without a GPU or model weights, how the paper's theorems map to the **28 machine-checked Lean 4 modules (696 declarations)** and prover/verifier code, and what lies inside vs. outside the current formal and empirical boundaries.
+How to check **FlashProve-Next** on a laptop CPU in minutes, how every claim maps to code,
+receipts, and Lean 4 theorems, and where the boundaries sit.
 
 ---
 
-## 1. Two-Minute Orientation & Two 10-Second Laptop CPU Demos
+## 1. Ten-second orientation
 
-- **Problem & Goal:** Let a closed-weight LLM API provider prove to any client, on an ordinary CPU, that an API response came from the real model configuration committed in `model_id`, while keeping production inference untouched (native `bf16`/`fp8`/`mxfp4`, random sampling, FlashAttention, CUDA graphs, continuous batching, prefix caching) and revealing nothing beyond standard API outputs.
-- **v1.0.0 Scope:** Combines the protocol paper ([`paper/flashprove-next.pdf`](paper/flashprove-next.pdf)) and eleven specifications ([`specs/01`–`11`](specs/README.md)) with:
-  1. **28 machine-checked Lean 4.29.1 modules** ([`lean/`](lean/THEOREM.md), **696 declarations**, zero `sorry`, zero `native_decide`, standard axioms only): 19 protocol modules (219 declarations) plus 9 `FPN2` executable-verifier, concrete-soundness, IR gadget, and `Fpn2EndToEnd` modules (477 declarations);
-  2. **Zero-dependency `#![forbid(unsafe_code)]` Rust verifier & detached pure-Python reference** ([`core/`](core/), [`verifier/python/`](verifier/python/)): verify fixed-size `FPN2` containers (Relations 1–6, including exact `8,388,608 B` `fpn2-llm-std-v1` in **`~10 ms` Rust / `~110 ms` Python** on Apple M1 CPU) with golden vectors, zero-panic descriptor hardening, and AST-enforced zero prover coupling;
-  3. **Unified zero-Phase-2 folded ZK prover (`multi_gkr` + `multi_pcs` + `folded_engine`) & `8 MiB` `FPNZK2` containers** ([`prover/fpn_prover/backend/`](prover/fpn_prover/backend/), [`flashprove_next/`](flashprove_next/)): demonstrated on RTX 6000D across unsliced `Qwen3-0.6B` (`ExtSeed-153`, `Q=128`: `1.47B` cells, `0` Phase-2, `8 MiB` `FPNZK2`, `450.2 s` GPU prove / `569.8 s` total, `10.76 s` isolated CPU verify, plus `Q=100` receipt and a separate `8+4` `14/14` cheating matrix including real 28-layer perturbed and `int4` weight forwards), unsliced 4.02B `Qwen3-4B` (36 layers, dev `4+2` draws, `0` gadget errors), and live `vLLM 0.33` `Qwen3-30B-A3B-FP8` zero-plaintext Relation 6 (`1.49 s` GPU prove, `23.4 ms` Rust verify, `0 B` plaintext activations; receipts in [`benchmarks/prover/results/`](benchmarks/prover/results/));
-  4. **Non-invasive `vLLM 0.33` integration & offline laptop CPU demos** ([`integrations/vllm/`](integrations/vllm/), [`serve/`](serve/), [`demo/`](demo/)).
+- **What it does:** A closed-weight LLM API provider proves, off the serving path, that sampled
+  parts of a request's execution agree with a committed full checkpoint (`model_id`), while vLLM
+  keeps serving native `bf16`, `fp8`, or `mxfp4` weights with full CUDA graphs, FlashAttention,
+  prefix caching, and continuous batching.
+- **What is new in v2.0:**
+  1. **One unified circuit across three checkpoints and two model families (unified three-model
+     benchmark):** `Qwen3-4B` (`bf16` dense), `gpt-oss-20b` (`mxfp4` MoE, 32 experts), and
+     `Qwen3-30B-A3B-FP8` (`fp8` block-scaled MoE, 128 experts) share one static `circuit_root`
+     (`9baa4dc2…`) and fixed `8 MiB` `FPN2` container at the development draw budget
+     (`8 + 8 + 8`, 128–256-token profile). With the Python prover in this repository
+     (`prover_engine = "python"`), the prove stage takes `50.1 s`, `114.2 s`, and `92.8 s`, and
+     the proofs verify in `359–366 ms` (Rust), `527–597 ms` (WASM), and `2.46–2.48 s` (Python) with
+     no GPU and no weights. On the same circuit, a 14-case dense cheating matrix on `Qwen3-4B`
+     rejects 13 cases in all three verifiers; the one escape is `int4` on `down_proj` at 8 FFN
+     draws (boundary 3 below).
+  2. **A real model proof in the repository:** [`demo/real_llm_bundle/`](demo/real_llm_bundle)
+     holds an honest 8 MiB `Qwen3-4B` proof with its circuit descriptor, public inputs, and
+     statement; `python3 demo/verify_real_llm_bundle.py` checks it on a laptop CPU.
+  3. **Live vLLM closed loop + browser WASM verifier:** Full CUDA-graph capture, 595 B `post_commit`
+     receipts, 12 honest live HTTP proofs across 10 positive scenario groups (concurrent prefix
+     caching, streaming SSE, hidden `<think>` CoT, multi-turn encrypted `state_blob`, `tool_use`,
+     strict function tool schemas, `max_tokens=0`, strict JSON Schema DFA, and restart durability)
+     plus 1 negative schema forgery scenario and 6 pin-mismatch checks, alongside an offline
+     browser verifier in [`docs/index.html`](docs/index.html) (`289 KB` WASM).
+  4. **37 machine-checked Lean 4.29.1 modules (998 axiom-audited declarations):** 903 declarations
+     in 33 modules behind the deployed system and 95 in 4 standalone v2.1 protocol modules. Zero
+     `sorry`, zero `native_decide`, standard axioms only (`propext`, `Classical.choice`,
+     `Quot.sound`), viewable side-by-side in [`lean/STATEMENTS.html`](lean/STATEMENTS.html).
 
-### Demo A (Zero-Dependency Rust `FPN2` Relation-2 Verifier, ~10 ms per `8 MiB` Proof)
+---
+
+## 2. Offline CPU checks (no GPU, no weights)
+
+Browser WASM demo:
 
 ```bash
+python3 -m http.server -d docs 8000   # open http://localhost:8000
+node core/wasm/test_demo_bundle.mjs   # runs the same 289 KB WASM bundle (~10 ms steady / ~33 ms first call)
+```
+
+CLI verification of a real `Qwen3-4B` proof, the reference fixture, and test suites:
+
+```bash
+pip install numpy
 cargo build --release --manifest-path core/Cargo.toml --bin fpn-verify
-python demo/run_v1_relation2_demo.py
+python3 demo/verify_real_llm_bundle.py   # real Qwen3-4B 8 MiB proof: Rust, Python and (with Node >= 18) WASM, plus tamper and pin rejections
+python3 demo/run_v1_relation2_demo.py    # bundled fixture ends with "ALL v1.0 RELATION-2 CHECKS PASSED!"
+
+cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
+cargo test --release --manifest-path core/Cargo.toml
+cargo test --manifest-path core/wasm/Cargo.toml
+PYTHONPATH=verifier/python python3 -W error -m unittest discover -s verifier/python/tests
 ```
 
-### Demo B (Real `Qwen3-0.6B` `vLLM 0.33` API Proof Bundles on CPU)
-
-```bash
-pip install -e ".[tokenizers]"
-python -m flashprove_next.build_ext   # optional C++ Goldilocks speedup; pure NumPy works too
-python demo/run_demo.py
-```
-
-`demo/run_demo.py` invokes `verifier/fpn_verify.py` in an isolated CPU-only subprocess (`CUDA_VISIBLE_DEVICES=""`) on `Qwen3-0.6B` proof bundles produced by live `vLLM 0.33`. To keep the repository compact (~10.1 MiB per bundle) and verification fast on any laptop, the bundled demo uses the reduced `qwen3-0.6b-demo` profile (`4` compute + `2` generation draws, `security_tier = "demo_fast"`), which exercises every verifier check but does not carry the $2^{-40}$ lifetime bound of `qwen3-0.6b-sec315` (`210 + 105 = 315` draws, `149.8 MB`, `12.02 s` CPU verify on i7-14700F). By default `fpn-verify` rejects non-production profiles unless `--allow-reduced-security` is passed explicitly; `run_demo.py` verifies 3 honest (`VERIFIED`) + 6 dishonest/tampered (`REJECTED`) checks (including that downgrade protection).
-
----
-
-## 2. Trusted Base for the Lean 4 Formalization
-
-1. **The Lean 4 kernel**, toolchain `leanprover/lean4:v4.29.1` ([`lean/lean-toolchain`](lean/lean-toolchain)).
-2. **Mathlib** at commit `5e932f97dd25535344f80f9dd8da3aab83df0fe6` ([`lean/lake-manifest.json`](lean/lake-manifest.json)).
-3. **Standard axioms only:** `propext`, `Classical.choice`, `Quot.sound`. Every exported theorem is audited via `#print axioms` in [`lean/check.sh`](lean/check.sh), which fails on any `sorry` or non-standard axiom.
-4. **Explicit modelling hypotheses of top-level theorems:** Every Lean theorem states its premises explicitly in its type signature—for example, `ProtocolBridge.fpn_protocol_lifetime_soundness` takes the round-by-round specification `ProtocolRBRSpec`, per-round escape bounds `hEsc`, and spot-check miss `hm` as hypotheses rather than extracting them mechanically from Python circuit code (see Section 5).
-
----
-
-## 3. Shortest Formal Reading Path
-
-Open [`lean/FlashProveNext.lean`](lean/FlashProveNext.lean) for the seven-layer dependency map, then inspect the theorem **statements** (not the proofs; the five modules total ~1,800 lines including proofs, or ~3,100 lines with `RoundByRound` and architecture modules) of these five entry points:
-
-1. **`SumcheckSound.sumcheck_sound`** ([`lean/FlashProveNext/SumcheckSound.lean`](lean/FlashProveNext/SumcheckSound.lean)) — Full $n$-round Sumcheck soundness $n d / |F|$ against adaptive provers.
-2. **`ConstrainedMask.constrained_mask_check_sound`** ([`lean/FlashProveNext/ConstrainedMask.lean`](lean/FlashProveNext/ConstrainedMask.lean)) — One-hot DFA state selection and multilinear Schwartz–Zippel soundness ($\le v_b / |\mathbb E| \le 2^{-186}$ over $\mathbb F_{p^3}$, `constrained_mask_goldilocks`) binding Phase-1 boolean vocabulary masks to compiled JSON-Schema byte DFAs.
-3. **`BucketSampling.bucket_sampling_complete`** ([`lean/FlashProveNext/BucketSampling.lean`](lean/FlashProveNext/BucketSampling.lean)) — Witness-free integer top-$p$ sandwich (`nucleus_sandwich`), zero-slack boundary-pair circuit equivalence (`boundary_pair_sound_complete`), and completeness of bucketed Gumbel-max + inverse-CDF sampling across all $T > 0$ and $p_{\rm top} \in (0, 1]$.
-4. **`MaskJoint.multiround_independent_causal`** ([`lean/FlashProveNext/MaskJoint.lean`](lean/FlashProveNext/MaskJoint.lean)) — Prefix-measurable witness shifts induce a unique transcript per mask tuple whose pushforward under uniform masks is the exact uniform distribution (`libra_mask_bijOn_hyperplane` covers the Libra outer mask).
-5. **`ProtocolBridge.fpn_protocol_lifetime_soundness`** ([`lean/FlashProveNext/ProtocolBridge.lean`](lean/FlashProveNext/ProtocolBridge.lean), importing [`RoundByRound.lean`](lean/FlashProveNext/RoundByRound.lean)) — Composes `ProtocolRBRSpec` (`compiled_cs_doomed_of_bad_sample`, `hpath_of_protocol_spec`) with `RoundByRound.rbr_default_lifetime` (`three_pool_default`, `field_p3_bits`, `hco_col_esc_le`, `setup_col_esc_le`, `tc_col_esc_le`, `basefold_qry_esc_le`, `delta_SL_p4_default`) to establish bad-accept density $\le 2^{-40}$ across $Q \le 2^{64}$ queries.
-
-*(For architecture equivalences, see [`Speculative.lean`](lean/FlashProveNext/Speculative.lean), [`LinearAttn.lean`](lean/FlashProveNext/LinearAttn.lean), [`ArchGeneral.lean`](lean/FlashProveNext/ArchGeneral.lean), and [`Gadgets.lean`](lean/FlashProveNext/Gadgets.lean).)*
-
-Verify all 28 modules in one command:
+Verify the Lean 4 library (requires `elan` and Mathlib cache):
 
 ```bash
 cd lean && lake exe cache get && bash check.sh
 ```
 
----
+Verify documentation, links, Lean declaration counts, and PDF sync:
 
-## 4. Paper-to-Lean-to-Code & Evidence Map
-
-### Artifact & Verifier Quick Map (`FPN2` vs `FPNZK2` vs `FPNZK1`)
-
-| Format | Artifact / Relation | Prover | Verifier |
-|---|---|---|---|
-| **`FPN2`** (binary, zero-padded) | Self-contained Relations 1–6 (Relation 2 64-row demo `8 MiB`, Relation 4 AIR, Relation 5/6 `32×1024` tiles incl. live `vLLM` 30B MoE) | `prover/fpn_prover/backend/{relation2,folded_*}.py` | **Zero-dependency Rust `core/target/release/fpn-verify`** (`10.1 ms` Rel2, `23.4 ms` Rel6) & **detached Python `verifier/python/fpn_verify_ref`** (AST-verified zero prover imports) |
-| **`FPNZK2`** (`8 MiB` uncompressed zero-padded) | Full 12-round interactive LLM reply (`Qwen3-0.6B ExtSeed-153`, `Qwen3-4B dev 4+2`, `14/14` cheating matrix) | `flashprove_next/reply_zk.py` → `prover/fpn_prover/backend/folded_engine.py` (`0` Phase-2) | Isolated Python CPU verifier `verifier/fpn_verify.py` / `flashprove_next/reply_bundle.py` (`10.73 s` 0.6B, `7.18 s` 4B; shares Python stack with prover) |
-| **`FPNZK1`** (Stage 1 gzip) | Historical `v0.3.0` Stage 1 `NI-315` (`149.8 MB`) & bundled laptop demo (`demo/run_demo.py`) | Legacy `flashprove_next/zk_flat.py` (`--backend legacy`) | Isolated Python CPU verifier `verifier/fpn_verify.py` |
-
-### Claim-to-Evidence Table
-
-| Claim | Paper / Spec | Verification Layer | Key Lean Modules / Code / Public JSON Artifacts |
-|---|---|---|---|
-| **Round-by-round lifetime soundness (`NI-315` $\le 2^{-40}$ at $Q \le 2^{64}$; `ExtSeed-153` $\le 2^{-20}$ at $Q_{\rm samp} \le 2^{30}$)** | Paper §8, §12.10 · Spec 02 | Lean 4 (composition) + Paper (`A-ROM`, `A-AROM`, `A-PCS`/`A-PCS-fold`, `ProtocolRBRSpec`) | `RoundByRound`, `ProtocolBridge`, `Fpn2EndToEnd` (`CryptoAssumptions`, explicit caveats in `lean/THEOREM.md` §2.4) |
-| **Executable `FPN2` byte verifiers (Rel 1, 3–5) & 6 IR gadget families** | Spec 11 · `lean/THEOREM.md` §2.1–2.4 | Lean 4.29.1 (`28` modules, `696` audited decls, `0 sorry`) + Rust/Python parity | `VerifyBytes`, `Fpn2Rel3`–`5` (`131/131` golden vectors + `26/26` multi-tile), `Fpn2Soundness`, `Fpn2Gadgets`, `Fpn2EndToEnd`; `core/`, `verifier/python/` |
-| **Sort-free bucketed sampling & $\mathbb F_{p^3}$ constrained-mask binding** | Paper §4.5, §7 · Spec 05, 06 | Lean 4 (exact) + GPU E2E | `BucketSampling`, `ConstrainedMask`; `flashprove_next/{sampling_v3,sampler_zk,api_zk}.py` |
-| **v1.0 Folded `Qwen3-0.6B` `ExtSeed-153` (`8 MiB` `FPNZK2`, `0` Phase-2)** | Paper §12.10 · Spec 02 §10, Spec 11 §6 | GPU E2E (`RTX 6000D`) + Isolated Python CPU verify | `prover/fpn_prover/backend/{multi_gkr,multi_pcs,folded_engine}.py`; [`qwen3_06b_extseed153_q128_rtx6000d.json`](benchmarks/prover/results/qwen3_06b_extseed153_q128_rtx6000d.json) (`Q=128` unique-decoding $\le 2^{-106}$: `1.47B` cells, `450.2 s` prove / `569.8 s` total, `99.7 GiB` RSS, `10.76 s` CPU verify) & [`qwen3_06b_extseed153_v1_rtx6000d.json`](benchmarks/prover/results/qwen3_06b_extseed153_v1_rtx6000d.json) (`Q=100`: `461.1 s` / `571.0 s`, `10.73 s` CPU, `n_reason=0`) |
-| **v1.0 `Qwen3-0.6B` `14/14` real altered-weight cheating matrix (`8+4`, `Q=100`)** | Paper §12.10 | GPU E2E (`RTX 6000D`) | `benchmarks/prover/bench_v1_cheating_matrix.py`; [`qwen3_06b_cheating_matrix_rtx6000d.json`](benchmarks/prover/results/qwen3_06b_cheating_matrix_rtx6000d.json) (1 honest + 13 negative incl. real 28L perturbed & group-32 `int4` weight forwards) |
-| **v1.0 Full unsliced 4.02B 36-layer `Qwen3-4B` (dev `4+2`, `8 MiB` `FPNZK2`)** | Paper §12.10 | GPU E2E (`RTX 6000D`) + Isolated Python CPU verify | Generalized `rsqrt_enc`, `mc_zk` `CC`, sharded `Checkpoint`; [`qwen3_4b_mc4_mg2_v1_rtx6000d.json`](benchmarks/prover/results/qwen3_4b_mc4_mg2_v1_rtx6000d.json) (`259.1M` cells, `160.3 s` prove / `273.0 s` total, `7.18 s` CPU verify, `0` gadget errors) |
-| **Live `vLLM 0.33` `Qwen3-30B-A3B-FP8` Relation 6 (zero-plaintext activations)** | Paper §12.10 · Spec 11 §5.7 | GPU E2E (`RTX 6000D`) + Rust `fpn-verify` | `prover/fpn_prover/runtime/x_commit.py`, `core/src/folded_vec_bound.rs`; [`live_vllm_rel6_zk_v1_rtx6000d.json`](benchmarks/prover/results/live_vllm_rel6_zk_v1_rtx6000d.json) (`45.1 s` lazy precommit, `135 MiB` buffers, `1.49 s` prove, `23.4 ms` Rust verify, `0 B` plaintext activations; public `16.8 MB` weight tile openings) |
-| **Blackwell 5-model calibration, zero-sync async capture & 20-turn `St_i`** | Paper §12.10 | GPU Measurement (`RTX 6000D`) | [`frontier_calibrate_rtx6000d.json`](benchmarks/certified/results/frontier_calibrate_rtx6000d.json) (`0 / 1,846,272` GEMM+MoE blocks), [`non_gemm_calibrate_rtx6000d.json`](benchmarks/certified/results/non_gemm_calibrate_rtx6000d.json) (`0 / 1.96M` rows), [`async_capture_qwen3_4b_rtx6000d.json`](benchmarks/prover/results/async_capture_qwen3_4b_rtx6000d.json) (`−1.15%..−13.14%` vs `numerics_r32`, `0` extra syncs/overflows), [`agentic_20turn_qwen3_06b_rtx6000d.json`](benchmarks/prover/results/agentic_20turn_qwen3_06b_rtx6000d.json) (`10.5x` dedup, `0.75–0.92 s` turn-20 `St_i`) |
-| **Stage 1 historical baseline (`NI-315`, `1.51 B/cell`, $\pi_{\rm setup}$ & `vLLM` 9-case E2E)** | Paper §12.7–12.9 · Spec 09, 10 | GPU E2E (`RTX 4070 Ti SUPER 16 GB`) | [`qwen3_06b_reply_315.json`](benchmarks/prover/results/qwen3_06b_reply_315.json) (`5.25G` cells, `21.0 GiB` RSS, `3,877.7 s`, `12.02 s` CPU, `116` hidden CoT), [`qwen3_06b_mcsetup.json`](benchmarks/prover/results/qwen3_06b_mcsetup.json) (`8.67G` cells), [`e2e_vllm_qwen3_06b.json`](benchmarks/prover/results/e2e_vllm_qwen3_06b.json) |
+```bash
+python3 scripts/check_docs_and_tags.py
+python3 lean/scripts/build_statements_html.py --check
+```
 
 ---
 
-## 5. Explicit v1.0.0 Scope & Open Boundaries
+## 3. Shortest formal reading path
 
-1. **Verifier independence gap on full interactive replies:** Zero-dependency Rust `fpn-verify` (`core/`) and detached Python (`verifier/python/`) verify `FPN2` Relations 1–6 (`~10 ms` on the 64-row Relation-2 demo; `23.4 ms` on live `vLLM` 30B MoE Relation 6). Full 12-round interactive `Qwen3-0.6B`/`4B` `FPNZK2` replies still verify via Python `verifier/fpn_verify.py` (shared stack with `flashprove_next`); lowering those 12 rounds into a self-contained `CircuitDesc` for single-binary Rust verification is the #1 engineering priority for v2.
-2. **Proving cost, host memory & capture scaling:** Single-stream `Qwen3-0.6B ExtSeed-153` total prover time (`571.0 s`) is ~`103×` single-stream inference (`5.54 s`), so keeping fleet-wide proving within `<= 100%` of serving relies on probabilistic audit deterrence (`p_audit <= 1%`). The v1.0 folded prover materializes host cell arrays (`100.1 GiB` peak RSS vs Stage 1's `21.0 GiB` streaming), and `Qwen3-4B` full-reply is measured at dev `4+2` draws. Zero-sync async capture (`serve/fpn_serve/`) reaches `−1.15%` single-stream (`b1, c256`) and `−13.14%` at `b8, c8192` vs `numerics_r32` (0 extra syncs, 0 overflows).
-3. **Architecture hiding & Relation 6 binding:** v1.0 dense `reply_zk` fixes coarse geometry per profile (cross-architecture hidden-table privacy is v2). Relation 6 (`FOLDED_VEC_BOUND`) eliminates plaintext activation disclosure (`0 B`) on live 30B MoE, but opens `16.8 MB` of public weight tiles and does not bind `X` to the GPU capture or `Y` to the served output; router calibration also discloses `11.5%`/`38.0%` single-token swap detection under zero-margin top-$k$ ties.
-4. **Formalization boundary:** Mechanical extraction linking Python circuit-builder code to Lean's `CompiledCS` / `ProtocolRBRSpec`, Basefold proximity soundness (`A-PCS` for Stage 1 unique-decoding rate-1/4, and `A-PCS-fold` for v1.0 rate-1/8 `Q=72/100` multi-size layer injection under provisional Johnson/list-decoding proximity), a full folded-backend ZK simulator, Lean verifiers for Relations 2 & 6, real-valued floating-point rounding propagation, and the parallel scan error template (`Scan`) remain outside Lean (`specs/02`–`07`, `specs/11`).
+Open [`lean/STATEMENTS.html`](lean/STATEMENTS.html) in a browser, then inspect:
+
+1. **`Fpn2Rel2.verifyBytesRel2WithPublic_refines_typed`** ([`lean/FlashProveNext/Fpn2Rel2.lean`](lean/FlashProveNext/Fpn2Rel2.lean)) —
+   Byte-to-typed equivalence for a formal model of the `FPN2 Relation 2 v2` verifier (cross-checked
+   against the detached Python verifier on 12 vector cases), mandatory pin checks before descriptor
+   decoding, `Q >= 128` unique-decoding floor, and canonical zero-padded encoding uniqueness.
+2. **`Fpn2Rel2Soundness.rel2_publicHorner_binding`** & **`rel2Round_esc_card_le`**
+   ([`lean/FlashProveNext/Fpn2Rel2Soundness.lean`](lean/FlashProveNext/Fpn2Rel2Soundness.lean)) —
+   Field bridge into $E = \mathbb F_p[X]/(X^3-2)$, Schwartz–Zippel binding for `PublicHorner`
+   token sequences, and per-round escape bounds at rate `1/8`, `Q >= 128`.
+3. **`Fpn2EndToEnd.fpn2_rel2_v2_welded_inference_soundness`**
+   ([`lean/FlashProveNext/Fpn2EndToEnd.lean`](lean/FlashProveNext/Fpn2EndToEnd.lean)) —
+   Conditional lifetime soundness over the executable `verifyBytesRel2WithPublic` verifier under
+   the explicit `Rel2CryptoAssumptions` record.
+4. **`Fpn2EndToEnd.rel2_v2_zk_simulator_indistinguishable`** & **`MaskJoint.multiround_dep_independent`**
+   ([`lean/FlashProveNext/MaskJoint.lean`](lean/FlashProveNext/MaskJoint.lean)) —
+   Causal multi-round simulator indistinguishability for Libra masks and upper-block Reed–Solomon
+   tail blinding (`rs_eval_joint_surjective`).
+5. **v2.1 protocol-layer modules already formalized in Lean:** `StratifiedDaily`,
+   `FoldGemmSoundness`, `L2SketchOrRelBox` (including exact finite-field counterexamples to
+   universal $\ell_2$ sketch bounds), and `VariantASampling`. Their circuit integration is planned
+   for v2.1; they are listed separately in [`lean/THEOREM.md`](lean/THEOREM.md).
+
+---
+
+## 4. Receipt provenance
+
+The GPU receipts were frozen at different development snapshots and on three generations of the
+circuit. Read every number against the circuit it ran on:
+
+| Circuit generation | `circuit_root` | Receipts |
+|---|---|---|
+| **Pre-unification dense circuit** (separate dense MLP module `llm_v3_mlp`, since removed; captures dense `gate`/`up` outputs) | `9ac99547…` (development profile); `63ce2a27…` (`Qwen3-4B`, `HASH_GRADE_40` profile) | pre-unification dense cheating matrix; memory / NI / 4k |
+| **Earlier unified revision** (dense and MoE in one circuit) | `9d9b07d5…` | live vLLM HTTP; `int4` FFN detectability analysis |
+| **Released unified circuit** | `9baa4dc2…` | unified dense cheating matrix; unified three-model (Python prover); unified three-model MoE cheats; [`demo/real_llm_bundle/`](demo/real_llm_bundle) |
+
+| Receipt | Benchmark and scope | Circuit | Snapshot (recorded `git_rev`) | Proving engine |
+|---|---|---|---|---|
+| [`c1_unified_qwen3_4b_rtx6000d.json`](benchmarks/prover/results/c1_unified_qwen3_4b_rtx6000d.json) | **Unified dense cheating matrix:** `Qwen3-4B` and `Qwen3-0.6B` commitments, 3 honest proofs, 14 attack cases (13 rejected; `int4` `down_proj` accepted) | released unified (`9baa4dc2…`) | `a5c4b96`; command recorded | **`python`**, recorded on each honest run (attack entries do not record an engine) |
+| [`c3_python_honest_3fam_rtx6000d.json`](benchmarks/prover/results/c3_python_honest_3fam_rtx6000d.json) | **Unified three-model benchmark, honest runs:** `Qwen3-4B`, `gpt-oss-20b`, `Qwen3-30B-A3B-FP8`; throughput kept, trace build, witness, prove stage, three verifiers (cheats skipped) | released unified (`9baa4dc2…`) | `a5c4b96`; per-model runs merged into one file (`--merge-into`), so the recorded command is the last invocation | **`python`**, recorded per model |
+| [`c3_unified_multifamily_rtx6000d.json`](benchmarks/prover/results/c3_unified_multifamily_rtx6000d.json) | **Unified three-model MoE cheats:** 7 MoE, FP8, and sink cheats plus cross-family impersonation; its honest timings (`41.0 / 80.2 / 78.2 s`) are superseded by the receipt above | released unified (`9baa4dc2…`) | not recorded (`""`) | **not recorded**; the tree selects `prover-rs` by default when its build is present |
+| [`c1_full_model_rtx6000d.json`](benchmarks/prover/results/c1_full_model_rtx6000d.json) | **Pre-unification dense cheating matrix:** `Qwen3-0.6B/4B` commitment, 3 honest proofs, 14 attack cases (all rejected) | pre-unification dense (`9ac99547…`) | frozen pre-unification snapshot (`1b7487d`) | Python (snapshot predates the optional `prover-rs` engine); script path recorded |
+| [`c1_int4_ffn_detectability_rtx6000d.json`](benchmarks/prover/results/c1_int4_ffn_detectability_rtx6000d.json) | **`int4` FFN detectability analysis** on `Qwen3-4B` (records 1 accepted `up_proj` escape) | earlier unified revision | same snapshot as the live vLLM HTTP run (`3e0c64c`) | Python; script description recorded |
+| [`c2_live_vllm_closed_loop_rtx6000d.json`](benchmarks/prover/results/c2_live_vllm_closed_loop_rtx6000d.json) | **Live vLLM HTTP benchmark:** `Qwen3-4B`, 12 honest proofs across 10 positive groups, 1 negative group, 6 pin checks | earlier unified (`9d9b07d5…`) | earlier unified snapshot (`3e0c64c`) | Python (snapshot predates the optional engine); command not recorded |
+| [`c4_batch_ni_longctx_rtx6000d.json`](benchmarks/prover/results/c4_batch_ni_longctx_rtx6000d.json) | **Memory / NI / 4k benchmark:** host PSS, one-shot `NI`, `HASH_GRADE_40` (`Qwen3-4B`, `NI`), 4k context (`Qwen3-0.6B`) | pre-unification dense (`63ce2a27…` and per-profile roots) | frozen pre-unification snapshot (`77502f8`) | Python (snapshot predates the optional engine); command template (`<sha>`) |
+
+The recorded `git_rev` values name local development snapshots, not published commits; they
+identify which snapshot produced a receipt and cannot be checked out from the public repository.
+
+`prover_engine = "python"` means the Python prover in [`prover/`](prover) (with its CuPy GPU
+kernels), not the optional Rust engine. The common-root claim across `Qwen3-4B`, `gpt-oss-20b`,
+and `Qwen3-30B-A3B-FP8` rests on the two unified three-model receipts (`9baa4dc2…`). The bundled
+proof in [`demo/real_llm_bundle/`](demo/real_llm_bundle) records the same `circuit_root` and
+`prover_engine = "python"` in its `manifest.json`, and `demo/verify_real_llm_bundle.py` recomputes
+both digests from the shipped bytes.
+
+The pre-unification dense module is no longer in the tree, so the current drivers cannot
+regenerate the pre-unification cheating-matrix or memory / NI / 4k receipts:
+`bench_c1_full_model_rtx6000d.py` now proves on the released unified circuit, which is how
+`c1_unified_qwen3_4b_rtx6000d.json` was produced. The 5 / 5 single-projection `int4` rejections
+were observed on the pre-unification circuit; on the unified circuit, `int4` on `down_proj`
+escaped in the dense matrix and `int4` on `up_proj` escaped once in the companion analysis
+(boundary 3 below).
+
+---
+
+## 5. Explicit boundaries (read before trusting any claim)
+
+1. **Conditional Lean proofs.** Lean proves executable byte refinement for a formal model of the
+   Relation-2 verifier (`verifyBytesRel2WithPublic`, cross-checked against the detached Python
+   verifier on 12 vector cases), field bridges, and conditional soundness/simulator theorems over
+   explicit assumption records.
+   Lowering from the Python circuit compiler (`prover/fpn_prover/circuit/llm_v3*.py`) to the
+   decoded descriptor, Basefold proximity soundness (`A-PCS`), and Merkle hiding remain outside
+   Lean. The compiler is checked by automated single-column perturbation scans, load-bearing
+   constraint-deletion mutation tests (`tests/audit/test_llm_v3_soundness_audit.py`), and
+   tri-verifier white-box forgery matrices.
+2. **Sampling is not proved in v2.0.** The welded circuit does not verify that reply tokens were
+   drawn by a sampling rule. A provider holding the weights can draft text with a smaller model and
+   run one honest forward pass of the committed model over that text.
+3. **Spot check and coarse-band escapes.** Every proof checks embeddings at all positions, and
+   spot-checks attention, FFN/MoE, and output-head units. The development budget `8 + 8 + 8` splits
+   attention and FFN into 4 prompt and 4 decode draws each, so a defect confined to one of those
+   strata faces only `m = 4` draws (`6.25 %` miss at `σ = 1/2`). Under `post_commit`, 42 uniform
+   draws per pool give a conditional miss bound of `≤ 2^-42` per pool when `σ ≥ 1/2` and every draw
+   on a bad unit rejects. Localized cheats (`σ < 1/2`) can escape, and the checked-in receipts
+   show three cases. In the unified dense cheating matrix (`c1_unified_qwen3_4b_rtx6000d.json`),
+   `int4` on `Qwen3-4B` `down_proj` produced a forgery accepted by all three verifiers at 8 FFN
+   draws. The companion analysis (`c1_int4_ffn_detectability_rtx6000d.json`, earlier unified
+   revision) recorded one accepted `int4` `up_proj` forgery at 8 FFN draws (estimated miss
+   `16.51 %` at 8 draws, `6.13 × 10^-9` at 84); its `down_proj` estimate (`2.2 × 10^-5` at 8
+   draws) does not model the residual tolerance exactly and is contradicted by the observed
+   escape, so the `down_proj` miss rate is not yet characterized. In the unified three-model MoE
+   cheats, `int4_tail_expert_127` was hit in 2 of 8 challenges; the honest prover refused both,
+   and the one forged proof tested was rejected.
+4. **No independent security audit.** See [`guide/known-limits.md`](guide/known-limits.md) for the
+   full list of open issues.

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Non-invasive vLLM 0.33 capture plugin: zero-synchronization taps -> staging ring -> DMA sink -> page store.
 
-STATUS: validated end-to-end against live ``vLLM 0.33`` on RTX 6000D across dense (``Qwen3-0.6B``, ``Qwen3-4B``) and
-sparse MoE (``Qwen3-30B-A3B-FP8``) models via ``bench/tier1/bench_capture.py`` and ``bench/tier2/bench_live_vllm_*``.
+STATUS: validated end-to-end against live ``vLLM 0.33`` on RTX 6000D across dense (``Qwen3-4B``) and sparse MoE
+(``gpt-oss-20b`` MXFP4, ``Qwen3-30B-A3B-FP8``) models via the C2/C3 unified benchmarks.
 
 Design
 ------
@@ -22,8 +22,19 @@ Design
   source poisons the request.
 * Fused MoE : the routed LOGICAL ``topk_ids`` are tapped through vLLM's own ``BaseRouter.capture_fn`` hook
   (the ids the fused kernel routes with) into the ``expert_ids`` slot; the fused kernel exposes no down-projection
-  input, so MoE models are captured with ``capture_act=False`` (slot ``a`` dropped).  Shared experts, monolithic MoE
-  kernels and mixed dense / MoE stacks raise ``NotImplementedError``.
+  input, so MoE models are captured with ``capture_act=False`` (slot ``a`` dropped).  Per-layer discovery supports
+  ``layer.self_attn`` / ``layer.attn`` (gpt-oss, sinks live inside the FlashAttention kernel call), shared experts
+  (``shared_experts`` / ``shared_expert``; residual boundaries ``h_in`` / ``h_mid`` / ``h_L`` already include them) and
+  mixed dense / MoE stacks (``expert_ids`` only on MoE layers, DeepSeek's dense ``first_k_dense_replace`` layers
+  skipped cleanly).
+* MLA (DeepSeek-V2/V3, GLM; vLLM 0.33 ``DeepseekV2MLAAttention.mla_attn`` = ``MultiHeadLatentAttentionWrapper`` whose
+  inner ``MLAAttention`` runs ``MLACommonImpl`` from ``vllm/v1/attention/backends/mla/``) works in ``FULL_NO_KV``:
+  ``MLACommonImpl.forward`` is wrapped so q (``n x n_q x (qk_nope + qk_rope)``), o (the ``n x n_q x v_head_dim``
+  o_proj input) and the SAME call's native ``softmax_lse`` are tapped: decode tokens from ``_forward_decode``'s returned
+  LSE, prefill tokens from ``_run_prefill_new_tokens`` (``return_softmax_lse=True`` forced; it is computed by the kernel
+  anyway) merged on-GPU (``logaddexp``) with ``_compute_prefill_context``'s LSE for prefix-cached chunks, exactly as
+  vLLM's own ``merge_attn_states``.  Zero ``synchronize``; any missing hook fails closed at load time and any
+  unavailable LSE at run time poisons the step's requests (never a zero / reconstructed LSE).
 
 Usage (single process, ``VLLM_ENABLE_V1_MULTIPROCESSING=0``)::
 
@@ -169,35 +180,112 @@ def _first_int(*vals: Any) -> int:
     return 0
 
 
+def _attn_module(layer: Any) -> Any:
+    """The decoder layer's attention block: ``layer.self_attn`` (Qwen / Llama / DeepSeek) or ``layer.attn`` (gpt-oss)."""
+    sa = getattr(layer, "self_attn", None)
+    if sa is None:
+        sa = getattr(layer, "attn", None)
+    if sa is None:
+        raise NotImplementedError(f"{type(layer).__name__}: no self_attn / attn block")
+    return sa
+
+
+def _is_mla(sa: Any) -> bool:
+    return getattr(sa, "mla_attn", None) is not None or hasattr(sa, "kv_a_proj_with_mqa")
+
+
+def _inner_attn(sa: Any) -> Any:
+    """The vLLM ``Attention`` module whose impl runs the kernel (``sa.attn``; MLA: ``sa.mla_attn``, unwrapping vLLM
+    0.33's ``MultiHeadLatentAttentionWrapper.mla_attn`` -> the ``MLAAttention`` layer passed to ``impl.forward``)."""
+    inner = getattr(sa, "mla_attn", None) if _is_mla(sa) else getattr(sa, "attn", None)
+    if inner is None:
+        raise NotImplementedError(f"{type(sa).__name__}: no inner attention module")
+    if _is_mla(sa):
+        inner = getattr(inner, "mla_attn", None) or inner
+    return inner
+
+
+def _shared_experts(mlp: Any) -> Any:
+    for nm in ("shared_experts", "shared_expert"):
+        sh = getattr(mlp, nm, None)
+        if sh is not None:
+            return sh
+    experts = getattr(mlp, "experts", None)
+    return getattr(experts, "shared_experts", None) if experts is not None else None
+
+
+def _ffn_kind(mlp: Any) -> str:
+    """``"dense"`` (``down_proj``) or ``"moe"`` (vLLM fused MoE with a ``BaseRouter``)."""
+    if _moe_router(mlp) is not None:
+        return "moe"
+    if hasattr(mlp, "down_proj") and getattr(mlp, "experts", None) is None:
+        return "dense"
+    raise NotImplementedError(f"MLP block {type(mlp).__name__} is neither dense (down_proj) nor a vLLM fused MoE")
+
+
 def _discover_dims(model: Any) -> ModelDims:
+    """Per-layer structural discovery: GQA / sliding-window / sink attention (``self_attn`` or ``attn``) or MLA, and
+    dense MLP, fused MoE, fused MoE + shared experts, or mixed dense / MoE stacks (DeepSeek layer 0 dense)."""
     backbone = getattr(model, "model", model)
     layers = list(backbone.layers)
     l0 = layers[0]
-    sa, attn = l0.self_attn, l0.self_attn.attn
-    nq = int(getattr(sa, "num_heads", getattr(attn, "num_heads", 0)))
-    nkv = int(getattr(sa, "num_kv_heads", getattr(attn, "num_kv_heads", 0)))
-    dh = int(getattr(sa, "head_dim", getattr(attn, "head_size", 0)))
+    sa = _attn_module(l0)
+    attn = _inner_attn(sa)
     d = int(l0.input_layernorm.weight.shape[0])
-    if hasattr(l0.mlp, "down_proj"):
-        dff = int(l0.mlp.down_proj.weight.shape[1])
-        return ModelDims(len(layers), d, nq, nkv, dh, dff, None, type(model).__name__)
-    experts = getattr(l0.mlp, "experts", None)
-    routed = getattr(experts, "routed_experts", None)
-    if experts is None or _moe_router(l0.mlp) is None:
-        raise NotImplementedError("MLP block is neither dense (down_proj) nor a vLLM fused MoE with a BaseRouter")
-    if getattr(l0.mlp, "shared_expert", None) is not None:
-        raise NotImplementedError("MoE with shared experts: the shared-expert boundary is not wired")
-    n_exp = _first_int(getattr(experts, "global_num_experts", None), getattr(routed, "global_num_experts", None),
-                       getattr(l0.mlp, "n_routed_experts", None))
-    top_k = _first_int(getattr(experts, "top_k", None), getattr(routed, "top_k", None))
-    d_exp = _first_int(getattr(experts, "intermediate_size_per_partition", None),
-                       getattr(routed, "intermediate_size_per_partition", None))
-    if not (n_exp and top_k and d_exp):
-        raise NotImplementedError(f"cannot read MoE dims from {type(experts).__name__} "
-                                  f"(n_experts={n_exp}, top_k={top_k}, d_expert={d_exp})")
-    if not all(_moe_router(layer.mlp) is not None for layer in layers):
-        raise NotImplementedError("mixed dense / MoE layers are not wired")
-    return ModelDims(len(layers), d, nq, nkv, dh, 0, MoEDims(n_exp, top_k, d_exp), type(model).__name__)
+    mla = _is_mla(sa)
+    nq = int(_first_int(getattr(sa, "num_local_heads", None), getattr(sa, "num_heads", None),
+                        getattr(attn, "num_heads", None)))
+    if mla:
+        nope = _first_int(getattr(sa, "qk_nope_head_dim", None))
+        rope = _first_int(getattr(sa, "qk_rope_head_dim", None))
+        vhd = _first_int(getattr(sa, "v_head_dim", None))
+        if not (nq and nope and rope and vhd):
+            raise NotImplementedError(f"cannot read MLA dims from {type(sa).__name__}")
+        nkv, dh, qhd = nq, nope + rope, nope + rope
+    else:
+        nkv = int(_first_int(getattr(sa, "num_kv_heads", None), getattr(attn, "num_kv_heads", None)))
+        dh = int(_first_int(getattr(sa, "head_dim", None), getattr(attn, "head_size", None)))
+        qhd = vhd = dh
+    kinds = [_ffn_kind(_ffn_of(layer)) for layer in layers]
+    dff = 0
+    for layer, k in zip(layers, kinds):
+        if k == "dense":
+            dff = int(_ffn_of(layer).down_proj.weight.shape[1])
+            break
+    moe = None
+    moe_layers = None
+    if "moe" in kinds:
+        mlp = _ffn_of(layers[kinds.index("moe")])
+        experts = mlp.experts
+        routed = getattr(experts, "routed_experts", None)
+        n_exp = _first_int(getattr(experts, "global_num_experts", None), getattr(routed, "global_num_experts", None),
+                           getattr(mlp, "n_routed_experts", None))
+        top_k = _first_int(getattr(experts, "top_k", None), getattr(routed, "top_k", None))
+        d_exp = _first_int(getattr(experts, "intermediate_size_per_partition", None),
+                           getattr(routed, "intermediate_size_per_partition", None))
+        if not (n_exp and top_k and d_exp):
+            raise NotImplementedError(f"cannot read MoE dims from {type(experts).__name__} "
+                                      f"(n_experts={n_exp}, top_k={top_k}, d_expert={d_exp})")
+        sh = _shared_experts(mlp)
+        n_sh = 0
+        if sh is not None:
+            dp = getattr(sh, "down_proj", None)
+            sh_w = int(dp.weight.shape[1]) if dp is not None and hasattr(dp, "weight") else d_exp
+            n_sh = max(1, -(-sh_w // d_exp))
+        moe = MoEDims(n_exp, top_k, d_exp, n_sh)
+        flags = tuple(k == "moe" for k in kinds)
+        moe_layers = None if all(flags) else flags
+    return ModelDims(len(layers), d, nq, nkv, dh, dff, moe, type(model).__name__, moe_layers, qhd, vhd,
+                     1 if mla else 0)
+
+
+def _ffn_of(layer: Any) -> Any:
+    ffn = getattr(layer, "mlp", None)
+    if ffn is None:
+        ffn = getattr(layer, "block_sparse_moe", None)
+    if ffn is None:
+        raise NotImplementedError(f"{type(layer).__name__}: no mlp block")
+    return ffn
 
 
 def instrument_model(model: Any, config: CaptureConfig, device: Any) -> CaptureSession:
@@ -209,6 +297,9 @@ def instrument_model(model: Any, config: CaptureConfig, device: Any) -> CaptureS
     dims = _discover_dims(model)
     if dims.moe is not None and config.capture_act:
         raise CaptureError("fused MoE has no down-projection input boundary to tap: configure capture_act=False")
+    full_tier = config.tier in (CaptureTier.FULL_NO_KV, CaptureTier.FULL_NO_KV_ACT)
+    if dims.attn_kind == 1 and full_tier:
+        _check_mla_hooks()                               # fail closed BEFORE allocating anything
     sess = CaptureSession.create(dims, config, backend="cuda", device=str(device))
     lay = sess.layout
     _S["session"] = sess
@@ -270,14 +361,23 @@ def instrument_model(model: Any, config: CaptureConfig, device: Any) -> CaptureS
 
     for l, layer in enumerate(layers):
         if full:
-            layer.self_attn.attn._fpn_attn_slots = (_sid("q", l), _sid("o", l), _sid("lse", l))
+            inner_a = _inner_attn(_attn_module(layer))
+            inner_a._fpn_attn_slots = (_sid("q", l), _sid("o", l), _sid("lse", l))
+            if dims.attn_kind == 1:
+                impl = getattr(inner_a, "impl", None)
+                if impl is None or not getattr(impl, "can_return_lse_for_decode", False):
+                    raise CaptureError(
+                        f"MLA capture: layer {l} impl {type(impl).__name__} lacks native decode LSE (fail closed)"
+                    )
+                impl.need_to_return_lse_for_decode = True
+                _patch_mla_decode_cls(type(impl))
         _wrap_forward(layer.input_layernorm, mk_norm1(l))
         if lay.has("h_mid", l):
             _wrap_forward(layer.post_attention_layernorm, mk_norm2(l))
         if lay.has("a", l):
-            _wrap_forward(layer.mlp.act_fn, mk_act(l))
+            _wrap_forward(_ffn_of(layer).act_fn, mk_act(l))
         if lay.has("expert_ids", l):
-            _moe_router(layer.mlp).set_capture_fn(mk_ids(l))
+            _moe_router(_ffn_of(layer)).set_capture_fn(mk_ids(l))
 
     h_L, x_f = _sid("h_L", L), _sid("x_f", L) if norms else -1
 
@@ -297,13 +397,327 @@ def instrument_model(model: Any, config: CaptureConfig, device: Any) -> CaptureS
 
     _wrap_forward(backbone.norm, final_norm)
     if full:
-        _patch_flash_attention()
+        if dims.attn_kind == 1:
+            _patch_mla_attention()
+        else:
+            _patch_flash_attention()
+            _patch_flashinfer_attention()
     return sess
+
+
+_MLA_ST: dict[str, Any] = {"on": False, "dec": None, "new": None, "ctx": None, "fail": False}
+
+
+def _mla_classes() -> tuple[Any, Any, Any]:
+    try:
+        from vllm.model_executor.layers.attention import mla_attention as MLAA
+    except Exception as e:  # noqa: BLE001
+        raise CaptureError(f"MLA capture: vllm.model_executor.layers.attention.mla_attention unavailable ({e})") from e
+    attn_cls = getattr(MLAA, "MLAAttention", None)
+    base_cls = getattr(MLAA, "MLACommonBaseImpl", None)
+    impl_cls = getattr(MLAA, "MLACommonImpl", None)
+    if attn_cls is None or base_cls is None or impl_cls is None:
+        raise CaptureError("MLA capture: MLAAttention / MLACommonBaseImpl / MLACommonImpl not found")
+    return attn_cls, base_cls, impl_cls
+
+
+def _check_mla_hooks() -> None:
+    attn_cls, base_cls, _ = _mla_classes()
+    missing = []
+    if not callable(getattr(attn_cls, "forward_impl", None)):
+        missing.append("MLAAttention.forward_impl")
+    if not callable(getattr(base_cls, "forward_mha", None)):
+        missing.append("MLACommonBaseImpl.forward_mha")
+    if missing:
+        raise CaptureError(f"MLA capture: missing hooks {missing}: native softmax_lse tap unavailable")
+
+
+def _poison_inflight(reason: str) -> None:
+    sess = _S["session"]
+    if sess is None:
+        return
+    for rid in list(getattr(sess, "scheduled", {}) or {}):
+        h = sess.store.handle(rid)
+        if h is not None:
+            h.poison(reason)
+
+
+def _lse_heads_first(lse: Any, nq: int) -> Any:
+    """Normalise a native MLA softmax_lse to FlashAttention's ``(n_heads, n_tokens)`` float32 layout: FA varlen
+    ``(H, n)`` / ``(n, H)``, FlashMLA ``(B, H, s_q)`` / ``(B, s_q, H)``.  ``None`` if the layout is not recognised."""
+    if lse is None:
+        return None
+    x = lse.float()
+    if x.dim() == 3:
+        if x.shape[1] == nq:
+            x = x.permute(1, 0, 2).reshape(nq, -1)
+        elif x.shape[2] == nq:
+            x = x.permute(2, 0, 1).reshape(nq, -1)
+        else:
+            return None
+    elif x.dim() == 2:
+        if x.shape[0] != nq:
+            if x.shape[1] != nq:
+                return None
+            x = x.t()
+    else:
+        return None
+    return x.contiguous()
+
+
+def _patch_mla_decode_cls(sub_cls: Any) -> None:
+    """Wrap concrete ``MLACommonImpl.forward_mqa`` subclass once so decode LSE is captured in natural log."""
+    import math
+
+    if hasattr(sub_cls, "_fpn_orig_forward_mqa"):
+        return
+    orig_mqa = getattr(sub_cls, "forward_mqa", None)
+    if not callable(orig_mqa):
+        raise CaptureError(f"MLA capture: {sub_cls.__name__} lacks forward_mqa")
+    sub_cls._fpn_orig_forward_mqa = orig_mqa
+    ln2 = math.log(2.0)
+
+    def forward_mqa(self: Any, *a: Any, **kw: Any) -> Any:
+        out = orig_mqa(self, *a, **kw)
+        if _MLA_ST["on"]:
+            lse = out[1] if isinstance(out, tuple) and len(out) >= 2 else None
+            if lse is not None and not getattr(self, "lse_base_on_e", True):
+                lse = lse.float() * ln2
+            _MLA_ST["dec"] = lse
+            _MLA_ST["fail"] = _MLA_ST["fail"] or lse is None
+        return out
+
+    sub_cls.forward_mqa = forward_mqa
+
+
+def _patch_mla_attention() -> None:
+    """Wrap vLLM 0.33 ``MLAAttention.forward_impl`` + ``MLACommonBaseImpl.forward_mha`` (shared across FlashMLA /
+    FlashAttn-MLA / FlashInfer-MLA / Triton-MLA / CUTLASS-MLA backends) so q, the ``o_proj`` input (post-``v_up_proj``
+    for decode, direct for prefill) and the SAME call's native natural-log ``softmax_lse`` are tapped (no K/V / latent
+    cache).  Decode rows come first in vLLM's reordered batch, then prefill rows; prefix-cached prefill merges
+    new-token and context-chunk LSEs on-GPU via ``logaddexp``."""
+    import torch
+
+    _check_mla_hooks()
+    attn_cls, base_cls, _ = _mla_classes()
+    if not hasattr(attn_cls, "_fpn_orig_forward_impl"):
+        attn_cls._fpn_orig_forward_impl = attn_cls.forward_impl
+    if not hasattr(base_cls, "_fpn_orig_forward_mha"):
+        base_cls._fpn_orig_forward_mha = base_cls.forward_mha
+        if callable(getattr(base_cls, "_compute_prefill_context", None)):
+            base_cls._fpn_orig_compute_prefill_context = base_cls._compute_prefill_context
+
+    orig_fwd_impl = attn_cls._fpn_orig_forward_impl
+    orig_fwd_mha = base_cls._fpn_orig_forward_mha
+    orig_ctx = getattr(base_cls, "_fpn_orig_compute_prefill_context", None)
+    tap_attn = torch.ops.fpn.tap_attn_no_kv.default
+    st = _MLA_ST
+
+    def _wrap_prefill_backend_cls(pb_cls: Any) -> None:
+        if hasattr(pb_cls, "_fpn_orig_run_prefill"):
+            return
+        orig_run = pb_cls.run_prefill_new_tokens
+        pb_cls._fpn_orig_run_prefill = orig_run
+
+        def run_prefill_new_tokens(self: Any, *a: Any, **kw: Any) -> Any:
+            if not st["on"]:
+                return orig_run(self, *a, **kw)
+            a_l = list(a)
+            if "return_softmax_lse" in kw or len(a_l) < 4:
+                want = bool(kw.get("return_softmax_lse", False))
+                kw["return_softmax_lse"] = True
+            else:
+                want = bool(a_l[3])
+                a_l[3] = True
+            res = orig_run(self, *a_l, **kw)
+            out_t, lse_t = (res[0], res[1]) if isinstance(res, tuple) and len(res) >= 2 else (res, None)
+            st["new"] = lse_t
+            st["fail"] = st["fail"] or lse_t is None
+            return (out_t, lse_t) if want else out_t
+
+        pb_cls.run_prefill_new_tokens = run_prefill_new_tokens
+
+    def forward_mha(self: Any, q: Any, kv_c_normed: Any, k_pe: Any, kv_c_and_k_pe_cache: Any,
+                    attn_metadata: Any, *a: Any, **kw: Any) -> Any:
+        if st["on"] and attn_metadata is not None and getattr(attn_metadata, "prefill", None) is not None:
+            pb = getattr(attn_metadata.prefill, "prefill_backend", None)
+            if pb is not None:
+                _wrap_prefill_backend_cls(type(pb))
+        return orig_fwd_mha(self, q, kv_c_normed, k_pe, kv_c_and_k_pe_cache, attn_metadata, *a, **kw)
+
+    def _compute_prefill_context(self: Any, *a: Any, **kw: Any) -> Any:
+        res = orig_ctx(self, *a, **kw)
+        if st["on"]:
+            st["ctx"] = res[1] if isinstance(res, tuple) and len(res) >= 2 else None
+            st["fail"] = st["fail"] or st["ctx"] is None
+        return res
+
+    def forward_impl(self: Any, q: Any, k_c_normed: Any, k_pe: Any, kv_cache: Any, attn_metadata: Any,
+                     output: Any, *a: Any, **kw: Any) -> Any:
+        slots = getattr(self, "_fpn_attn_slots", None)
+        prev = dict(st)
+        st.update(on=slots is not None and is_enabled(), dec=None, new=None, ctx=None, fail=False)
+        try:
+            ret = orig_fwd_impl(self, q, k_c_normed, k_pe, kv_cache, attn_metadata, output, *a, **kw)
+            if st["on"] and attn_metadata is not None:
+                o = ret if ret is not None else output
+                nq = int(getattr(self, "num_heads", q.shape[1] if q.dim() == 3 else 0))
+                parts = []
+                if st["dec"] is not None:
+                    parts.append(_lse_heads_first(st["dec"], nq))
+                if st["new"] is not None:
+                    pn = _lse_heads_first(st["new"], nq)
+                    if st["ctx"] is not None and pn is not None:
+                        pc = _lse_heads_first(st["ctx"], nq)
+                        pn = None if pc is None or pc.shape != pn.shape else torch.logaddexp(pn, pc)
+                    parts.append(pn)
+                if st["fail"] or not parts or any(p is None for p in parts):
+                    _poison_inflight("MLA native softmax_lse unavailable for this step (fail closed)")
+                else:
+                    lse = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
+                    n = lse.shape[-1]
+                    tap_attn(q.reshape(q.shape[0], -1)[:n], o.reshape(o.shape[0], -1)[:n], lse, *slots)
+            return ret
+        finally:
+            st.update(prev)
+
+    attn_cls.forward_impl = forward_impl
+    base_cls.forward_mha = forward_mha
+    if orig_ctx is not None:
+        base_cls._compute_prefill_context = _compute_prefill_context
+
+
+def apply_attention_sinks_(out_nhd: Any, lse_keys_hn: Any, sinks: Any) -> Any:
+    """In place: turn a keys-only attention result into the attention-sink result.  `out_nhd` (N, H, D) is the
+    keys-only softmax-weighted V, `lse_keys_hn` (H, N) its natural-log LSE, `sinks` (H,) the per-head sink logits:
+    o_sink = o_keys * Z / (Z + e^sink) = o_keys * sigmoid(lse_keys - sink).  Returns lse_tot (H, N)."""
+    import torch
+    snk = sinks.float().reshape(-1, 1)                                             # (H, 1)
+    scale = torch.sigmoid(lse_keys_hn.float() - snk).transpose(0, 1).unsqueeze(-1)  # (N, H, 1)
+    out_nhd.copy_((out_nhd.float() * scale).to(out_nhd.dtype))
+    return torch.logaddexp(lse_keys_hn.float(), snk)
+
+
+def _flashinfer_decode_ignores_sinks() -> bool:
+    """FlashInfer versions on which `BatchDecodeWithPagedKVCacheWrapper.run(..., return_lse=True, sinks=...)` was
+    MEASURED to ignore the sinks (the capture hook then applies them exactly); any other version fails closed."""
+    try:
+        import flashinfer
+        return str(getattr(flashinfer, "__version__", "")).startswith("0.7.2")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _patch_flashinfer_attention() -> None:
+    """Wrap vLLM 0.33 ``FlashInferImpl`` (used e.g. for ``gpt-oss-20b`` attention sinks + SWA on Blackwell ``sm_120``)
+    so prefill (``BatchPrefillWithPagedKVCacheWrapper`` / ``BatchAttentionWithAttentionSinkWrapper``) and decode
+    (``BatchDecodeWithPagedKVCacheWrapper``) BOTH return native natural-log ``lse_tot`` in ``(H, N)`` layout inside
+    FULL + PIECEWISE CUDA Graphs.  XQA decode (which does not support returning LSE, per vLLM's own DCP guard) is
+    automatically reverted to native FlashInfer decode whenever capture is enabled."""
+    import math
+    import torch
+
+    try:
+        from vllm.v1.attention.backends import flashinfer as FIB
+    except Exception:  # noqa: BLE001
+        return
+
+    tap_attn = torch.ops.fpn.tap_attn_no_kv.default
+    ln2 = math.log(2.0)
+
+    # 1. Disable XQA decode when capture is enabled (exact same fallback vLLM applies for `self.use_dcp`)
+    mb_cls = FIB.FlashInferMetadataBuilder
+    if not hasattr(mb_cls, "_fpn_orig_init"):
+        mb_cls._fpn_orig_init = mb_cls.__init__
+        orig_mb_init = mb_cls._fpn_orig_init
+
+        def mb_init(self: Any, *a: Any, **kw: Any) -> Any:
+            orig_mb_init(self, *a, **kw)
+            if _S["config"] is not None and _S["config"].enabled:
+                if getattr(self, "use_xqa", False) or getattr(self, "use_trtllm_decode_attention", False):
+                    self.use_trtllm_decode_attention = False
+                    self.flashinfer_trtllm_api_decode_kernel = None
+                    self.use_xqa = False
+
+        mb_cls.__init__ = mb_init
+
+    # 2. Wrap prefill (incl. BatchAttentionWithAttentionSinkWrapper) & decode wrappers + FlashInferImpl.forward
+    pref_cls = FIB.BatchPrefillWithPagedKVCacheWrapper
+    dec_cls = FIB.BatchDecodeWithPagedKVCacheWrapper
+    impl_cls = FIB.FlashInferImpl
+    if hasattr(impl_cls, "_fpn_orig_forward"):
+        return
+
+    pref_cls._fpn_orig_run = pref_cls.run
+    dec_cls._fpn_orig_run = dec_cls.run
+    impl_cls._fpn_orig_forward = impl_cls.forward
+    orig_pref_run = pref_cls._fpn_orig_run
+    orig_dec_run = dec_cls._fpn_orig_run
+    orig_fi_fwd = impl_cls._fpn_orig_forward
+    st: dict[str, Any] = {"on": False, "pref": None, "dec": None}
+
+    def pref_run(self: Any, *a: Any, **kw: Any) -> Any:
+        if not st["on"]:
+            return orig_pref_run(self, *a, **kw)
+        want = bool(kw.get("return_lse", False))
+        kw["return_lse"] = True
+        kw.setdefault("lse_base", "ln")
+        kw.setdefault("lse_layout", "HN")
+        out_t, lse_t = orig_pref_run(self, *a, **kw)
+        st["pref"] = lse_t
+        return (out_t, lse_t) if want else out_t
+
+    def dec_run(self: Any, *a: Any, **kw: Any) -> Any:
+        if not st["on"]:
+            return orig_dec_run(self, *a, **kw)
+        want = bool(kw.get("return_lse", False))
+        kw["return_lse"] = True
+        out_t, lse_t = orig_dec_run(self, *a, **kw)
+        # FlashInfer BatchDecodeWithPagedKVCacheWrapper returns (N, H) in log2 -> convert to (H, N) natural log.
+        lse_hn = lse_t.float().transpose(0, 1) * ln2
+        sinks = kw.get("sinks")
+        if sinks is not None:
+            # Attention sinks: with capture on, XQA is off and this decode kernel (return_lse=True) IGNORES `sinks`
+            # for BOTH the output and the LSE (measured on gpt-oss-20b, sm120, flashinfer 0.7.2.post1: decode o matched
+            # the keys-only softmax to 5e-3 and missed the sink output by 8-83 %, while the sink PREFILL wrapper is
+            # exact).  Apply the sink exactly, in place, so the engine computes the model's own attention:
+            #   o_sink = o_keys * Z / (Z + e^sink) = o_keys * sigmoid(lse_keys - sink),  lse_tot = logaddexp(lse_keys, sink)
+            if not _flashinfer_decode_ignores_sinks():
+                raise CaptureError("FlashInfer decode sink semantics unverified for this version (fail closed)")
+            lse_hn = apply_attention_sinks_(out_t, lse_hn, sinks)
+        st["dec"] = lse_hn.contiguous()
+        return (out_t, lse_t) if want else out_t
+
+    def fi_forward(self: Any, layer: Any, query: Any, key: Any, value: Any, kv_cache: Any, attn_metadata: Any,
+                   output: Any = None, *args: Any, **kwargs: Any) -> Any:
+        slots = getattr(layer, "_fpn_attn_slots", None)
+        prev = dict(st)
+        st.update(on=slots is not None and is_enabled(), pref=None, dec=None)
+        try:
+            ret = orig_fi_fwd(self, layer, query, key, value, kv_cache, attn_metadata,
+                              output=output, *args, **kwargs)
+            if st["on"] and attn_metadata is not None and output is not None:
+                parts = [p for p in (st["dec"], st["pref"]) if p is not None]
+                if not parts:
+                    _poison_inflight("FlashInfer native softmax_lse unavailable for this step (fail closed)")
+                else:
+                    lse = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
+                    n = lse.shape[-1]
+                    q_tap = query[:n] if query.shape[0] > n else query
+                    o_tap = output[:n] if output.shape[0] > n else output
+                    tap_attn(q_tap, o_tap, lse, *slots)
+            return ret
+        finally:
+            st.update(prev)
+
+    pref_cls.run = pref_run
+    dec_cls.run = dec_run
+    impl_cls.forward = fi_forward
 
 
 def _patch_flash_attention() -> None:
     """Wrap ``FlashAttentionImpl.forward`` so q, o and the *same call's* LSE are tapped (no K/V).  The kernel call is
-    unchanged except that it also returns the softmax LSE it computes anyway (as ``vllm_capture_zk`` does)."""
+    unchanged except that it also returns the softmax LSE it computes anyway."""
     from vllm.v1.attention.backends import flash_attn as FAB
 
     import torch
@@ -376,6 +790,15 @@ def register_loader() -> None:
             cfg = _S["config"]
             if cfg is not None and cfg.enabled:
                 instrument_model(model, cfg, next(model.parameters()).device)
+                # Isolate vLLM's torch.compile AOT cache per capture layout so an un-instrumented stock graph
+                # (or a different capture_norm_outputs/capture_act layout) is NEVER loaded from cache!
+                cc = getattr(vllm_config, "compilation_config", None)
+                if cc is not None and hasattr(cc, "cache_dir"):
+                    from pathlib import Path
+                    import tempfile
+                    tag = f"fpn_{cfg.tier.value}_n{int(cfg.capture_norm_outputs)}_a{int(cfg.capture_act)}"
+                    base = Path(cc.cache_dir) if cc.cache_dir else (Path(tempfile.gettempdir()) / "fpn_vllm_aot_cache")
+                    cc.cache_dir = str(base / tag)
             return model
 
     _S["loader"] = True

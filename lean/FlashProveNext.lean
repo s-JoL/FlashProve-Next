@@ -1,7 +1,7 @@
 /-
 FlashProve-Next: machine-checked core of the protocol (Lean 4.29.1 + Mathlib).
 
-The 28 modules fall into eight layers. Each layer depends only on the ones above it and on Mathlib;
+The 37 modules fall into nine layers. Each layer depends only on the ones above it and on Mathlib;
 `THEOREM.md` maps every paper-level claim to its Lean declaration and lists what stays outside Lean.
 
 1. Algebraic & combinatorial soundness primitives. Low-degree agreement and spot-check miss bounds.
@@ -11,7 +11,9 @@ The 28 modules fall into eight layers. Each layer depends only on the ones above
 
 2. Zero knowledge. Exact uniformity of masked transcripts.
    * `Mask`, `MaskJoint`          : surjective blinding, Reed–Solomon and `eq(z, ·)` joint masks,
-                                    causal multi-round masking, Libra outer mask.
+                                    causal multi-round masking, Libra outer mask; upper-block tail
+                                    rank of a committed group, challenge-dependent causal masking
+                                    and the distance to the uniform simulator.
 
 3. Reference semantics of the computation. Uniqueness of what an honest engine must produce.
    * `StdAlg`, `StdAlgOps`        : deterministic traces, rounded division, lookups, Top-K.
@@ -35,6 +37,11 @@ The 28 modules fall into eight layers. Each layer depends only on the ones above
                                     injective framing and domain separation.
    * `VerifyBytes`                : `verifyBytes` in the normative 15-step order and its refinement to
                                     the typed checks `TypedVerify`, with downgrade resistance.
+   * `Fpn2Rel2`                   : `verifyBytesRel2WithPublic` for relation 2 (`LLM_INFERENCE_V2`:
+                                    versioned descriptors, `FPN2PUB\0` public inputs, multi-phase
+                                    challenges, masked GKR, symbolic sumcheck with `PublicHorner`,
+                                    multi-size layer-injection PCS, mandatory pins) and its
+                                    equivalence with the typed predicate `Rel2TypedVerify`.
    * `Fpn2Rel3`                   : `verifyBytesRel3` for relation 3 (`FOLDED_GKR_LOOKUP`: masked
                                     FracLogUp-GKR + fused coset-4 folded Basefold) and its refinement
                                     to `Rel3TypedVerify` over abstract BLAKE2b oracles.
@@ -64,7 +71,17 @@ The 28 modules fall into eight layers. Each layer depends only on the ones above
                                     query is at a layer `t < T` (`foldRun_field`), and every decoded
                                     coset limb is canonical (`AirQueryCanonical`).
 
-7. IR operator translation validation (M4-2). Imports Mathlib, `Gadgets` and `Fpn2Soundness`.
+   * `Fpn2Rel2Soundness`          : relation 2 in `E` (C5): `PublicHorner` is polynomial evaluation
+                                    and binds a token sequence up to `(L − 1) / p^3`; round, GKR
+                                    root, fold and final equations of the typed predicate in `E`;
+                                    the `Q ≥ 128` unique-decoding query bound `(9/16)^Q ≤ 2^-106`;
+                                    the round model `Rel2Round` with every escape set bounded.
+   * `Fpn2Rel2Semantics`          : the decoded AST and signed lookup relation on placed witness
+                                    cells, with local soundness lemmas for sumcheck, proximity
+                                    and Merkle authentication.
+
+
+7. IR operator translation validation (M4-2) and relation-2 analysis. Imports Mathlib, `Gadgets` and `Fpn2Soundness`.
    * `Fpn2Gadgets`                : `constraint satisfied → integer relation holds` for the core IR
                                     operators over `ZMod goldilocks`: signed lift under the `2^62` bound
                                     of `Program.check_bounds`; the 7-bit limb plan (`AIR_LIMB_BITS = 7`,
@@ -75,9 +92,16 @@ The 28 modules fall into eight layers. Each layer depends only on the ones above
                                     propagation. The BF16 decode, `norm_rsqrt` and the in-range state
                                     update are reference predicates in the production lowering, so those
                                     theorems are about the predicate, not about verifier-checked gates.
+   * `Fpn2Rel2Analysis`           : native coset-four polynomial folds and injection subgroups,
+                                    fixed-candidate weighted agreement, decoder cell uniqueness,
+                                    ordered lookup pair counts, raw challenge fibers and trace draws.
 
-8. End-to-end instantiation at the executable verifiers (M4-3). Imports `MaskJoint`, `Fpn2Soundness`
-   and `Fpn2Gadgets`.
+   * `Fpn2Rel2Composition`        : log reconstruction and unique-decoding premises at the
+                                    native group root, full typed round transitions, paired
+                                    challenge cancellation and exact terminal equations.
+
+8. End-to-end instantiation at the executable verifiers (M4-3, C5). Imports `MaskJoint`,
+   `Fpn2Soundness`, `Fpn2Rel2Composition` and `Fpn2Gadgets`.
    * `Fpn2EndToEnd`               : the bad-accept event of `verifyBytesRel4` / `verifyBytesRel5`
                                     (accepts a claim whose statement is false) and
                                     `ProtocolBridge.ProtocolRBRSpec` built for it from the explicit
@@ -90,8 +114,40 @@ The 28 modules fall into eight layers. Each layer depends only on the ones above
                                     satisfying witness to the integer relations of `Fpn2Gadgets`.
                                     Witness-independence of the linear view under the joint mask
                                     (Libra, `ZK_ROWS = 3`, `z_blind`), one transcript, fixed
-                                    challenges. Not an unconditional soundness or zero-knowledge
-                                    theorem for the deployed verifier.
+                                    challenges. C5: the same for `verifyBytesRel2WithPublic` under
+                                    a version-2 descriptor (`fpn2_rel2_v2_soundness`,
+                                    `fpn2_rel2_v2_welded_inference_soundness`, conditional on
+                                    `Rel2CryptoAssumptions`) for the decoded descriptor,
+                                    and a causal multi-round model of
+                                    the relation-2 masks whose honest transcript distribution is
+                                    the uniform simulator's up to the mass of degenerate
+                                    transcripts (`rel2_v2_zk_simulator_indistinguishable`). Not an
+                                    unconditional soundness or zero-knowledge theorem for the
+                                    deployed verifier.
+
+9. v2.1 security modules (`THEOREM.md` §2.6). Import Mathlib and layers 1, 3 and 4 only. Algebra and
+   counting for the v2.1 design; the circuits they describe are not connected to an executable
+   Lean verifier, and every measured or cryptographic quantity is a hypothesis.
+   * `StratifiedDaily`            : per-tensor stratified sampling (`(1 − β)^k + k C / 2^h` per bad
+                                    stratum), the exact least sufficient draw count, the Bernoulli
+                                    lower bound that keeps the daily tier from being a full check,
+                                    and the round-by-round bound `Δ + δ + Q · ε̄`.
+   * `FoldGemmSoundness`          : the field-random Freivalds fold of a GEMM: at most
+                                    `((n − 1) + (T − 1)) · |F|` challenge pairs pass a nonzero
+                                    difference matrix; power-vector gates; the modular lift of a
+                                    range-checked cell; surjectivity of a single nonzero row over `F_p`.
+   * `L2SketchOrRelBox`           : the per-cell relative box (integer limb encoding sound and
+                                    unbounded-witness complete, requantization and rounding slack);
+                                    for the `{0, ±1}` `ℓ2` sketch that the design rejects, exact
+                                    second and fourth moments and the two-coordinate counterexample:
+                                    at `(τ, c_lo) = (256, 73)` the lower tail is `≤ 2^-40` for a
+                                    1-hot vector and `> 2^-34` for `(1, 1, 0, …, 0)`; at
+                                    `(1024, 306)`, `≤ 2^-128` and `> 2^-106`.
+   * `VariantASampling`           : exact argmax and `k ≥ 1` top-`k` membership (`< k` strictly
+                                    higher tokens, ties allowed without a tie-breaker) on canonical
+                                    integer logits, `ExactChecks` existence and uniqueness for
+                                    fixed `(X, score, u48)` with distinct positive-mass bucket
+                                    scores, the tolerance-band fallback, and the modular lift.
 -/
 -- Layer 1: algebraic & combinatorial soundness primitives
 import FlashProveNext.SpotCheck
@@ -121,11 +177,21 @@ import FlashProveNext.Fpn2Wire
 import FlashProveNext.Fpn2Transcript
 import FlashProveNext.VerifyBytes
 import FlashProveNext.Fpn2Rel3
+import FlashProveNext.Fpn2Rel2
 import FlashProveNext.Fpn2Rel4
 import FlashProveNext.Fpn2Rel5
 -- Layer 6: concrete Goldilocks / F_{p^3} soundness bridge
 import FlashProveNext.Fpn2Soundness
+import FlashProveNext.Fpn2Rel2Soundness
+import FlashProveNext.Fpn2Rel2Semantics
 -- Layer 7: IR operator translation validation (M4-2)
 import FlashProveNext.Fpn2Gadgets
+import FlashProveNext.Fpn2Rel2Analysis
+import FlashProveNext.Fpn2Rel2Composition
 -- Layer 8: end-to-end instantiation at the executable verifiers (M4-3)
 import FlashProveNext.Fpn2EndToEnd
+-- Layer 9: v2.1 security modules
+import FlashProveNext.StratifiedDaily
+import FlashProveNext.FoldGemmSoundness
+import FlashProveNext.L2SketchOrRelBox
+import FlashProveNext.VariantASampling

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Relation 6 (`FOLDED_VEC_BOUND`): pre-committed, ZK-blinded activations `x_root` + soundness / zero-knowledge audit.
 
-* `commit_x` (OS CSPRNG, immune to FPN_TEST_RNG_SEED) -> `C_pre` (`precommit_x_root`, 0 plaintext bytes) ->
-  `prove_bound` -> native Rust `fpn-verify --weight-root --x-root` AND the detached `-I` Python reference VERIFIED;
+* `commit_x` (OS CSPRNG, immune to FPN_TEST_RNG_SEED) -> `prove_bound` -> native Rust `fpn-verify --weight-root --x-root` AND the detached `-I` Python reference VERIFIED;
 * relation-5 "case (c)": the SAME substitution `(X', Y' = W X')` that relation 5 accepts is rejected by relation 6
   under EVERY cheat strategy, identically by Rust and Python;
 * joint linear zero-knowledge over (F, X_com): `rank(B) == rank([B | A])` on the full observation set, every
@@ -11,26 +10,23 @@
   and Python (dense + strided here; the full 393,216-byte Python sweep is the opt-in `FPN_EXHAUSTIVE_FLIPS=1` test of
   `verifier/python/tests/test_folded_vec_bound.py`).
 """
-import hashlib
 import os
 import random
 import shutil
 import statistics
-import struct
 import subprocess
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-from flashprove_next.field import P
+from fpn_prover.backend.field import P
 from fpn_prover.backend import cuda_engine as CE
 from fpn_prover.backend import folded_vec as FV
 from fpn_prover.backend import folded_vec_bound as FB
 from fpn_prover.backend.fpn2 import (FOLDED_VEC_BOUND_N16_V1, FOLDED_VEC_BOUND_N22_V1, FOLDED_VEC_N16_V1,
                                      dec3, profile_id)
 from fpn_prover.circuit import e2e_prover as E2E
-from fpn_prover.runtime.setup_cert import SetupCertificate
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RUST = os.path.join(ROOT, "core", "target", "release", "fpn-verify")
@@ -126,31 +122,6 @@ class Relation6Tests(unittest.TestCase):
             walls = [_rust(self.honest, self.wroot, self.xroot)[1] for _ in range(5)]
             print(f"\nrelation 6 n16: container {len(self.honest)} B (body {self.lay.body_used} B), "
                   f"Rust fpn-verify wall {statistics.median(walls):.1f} ms (median of 5, process start included)")
-
-    # ------------------------------------------------------------------ C_pre binds x_root, 0 plaintext bytes
-    def test_precommit_x_root_binds_without_plaintext(self):
-        cert = SetupCertificate(b"w" * 32, b"c" * 32, b"r" * 32, b"f" * 32, 0).encode()
-        resp = [11, 22, 33]
-        c_pre = FB.precommit_x_root(cert, self.xroot, resp)
-        self.assertEqual(len(c_pre), 32)
-        self.assertEqual(c_pre, FB.precommit_x_root(cert, self.xroot, resp))
-        self.assertNotEqual(c_pre, FB.precommit_x_root(cert, self.xroot, resp + [4]))
-        other = FB.commit_x(self.lay, self.X, rng=_Rng(2), engine=self.engine)   # same X, other blinding
-        self.assertNotEqual(self.xroot, other.root)
-        self.assertNotEqual(c_pre, FB.precommit_x_root(cert, other.root, resp))
-        other_cert = SetupCertificate(b"v" * 32, b"c" * 32, b"r" * 32, b"f" * 32, 0).encode()
-        self.assertNotEqual(c_pre, FB.precommit_x_root(other_cert, self.xroot, resp))
-        # domain separation: the x_root can never alias a trace payload root
-        from fpn_prover.runtime.pipeline import precommit_request
-        self.assertNotEqual(c_pre, precommit_request(cert, self.xroot, resp))
-        tpr = hashlib.blake2b(b"trace", digest_size=32).digest()
-        self.assertNotEqual(FB.precommit_x_root(cert, self.xroot, resp, tpr), precommit_request(cert, tpr, resp))
-        with self.assertRaises(ValueError):
-            FB.precommit_x_root(cert, b"short", resp)
-        # the plaintext X is not an input: a different X under the same x_root bytes is indistinguishable here
-        import inspect
-        self.assertNotIn("X", inspect.signature(FB.precommit_x_root).parameters)
-        self.assertEqual(len(struct.pack("<32s", self.xroot)), 32)           # 32 bytes of hiding commitment only
 
     # ------------------------------------------------------------------ OS CSPRNG, never FPN_TEST_RNG_SEED
     def test_commit_x_uses_os_csprng_never_the_test_seed(self):

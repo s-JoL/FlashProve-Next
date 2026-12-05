@@ -24,7 +24,7 @@ for p in (ROOT, HERE, os.path.join(ROOT, "verifier", "python")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from flashprove_next.field import ONE, P, hadd  # noqa: E402
+from prover.fpn_prover.backend.field import ONE, P, hadd  # noqa: E402
 from prover.fpn_prover.backend import folded_air as FA  # noqa: E402
 from prover.fpn_prover.backend.fpn2 import FOLDED_AIR_V1  # noqa: E402
 from prover.fpn_prover.circuit import lower as LW  # noqa: E402

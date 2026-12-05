@@ -13,6 +13,18 @@ Joint blinding, causal multi-round zero knowledge, and Libra sumcheck masking (`
                                       on transcripts independently of `w`;
 * `libraG_eq_cubeSum`, `libra_mask_bijective`, `libra_transcript_independent`, `libra_mask_bijOn_hyperplane` :
                                       Libra outer sumcheck mask bijection on the round-sum consistency hyperplane.
+* `upper_block_rs_surjective`, `joint_surjective_of_ker`, `vanishingPoly_coeff_sum`,
+  `rs_eval_joint_surjective`        : upper-block tail blinding of a Reed–Solomon-encoded group (`Fpn2Rel2`,
+                                      descriptor version 2): `ℓ` tail cells blind any `m ≤ ℓ` opened codeword values,
+                                      and jointly `m < ℓ` opened values with one evaluation row that does not
+                                      annihilate the vanishing polynomial of the opened points;
+* `IsCausalHom`, `evalTranscriptDep`, `evalTranscriptDep_eq_iff`, `multiround_dep_card`,
+  `multiround_dep_independent`      : causal multi-round masking with challenge-dependent masking maps;
+* `honestProb`, `simProb`, `honestProb_eq_simProb`, `honest_sim_dist_le`, `honestProb_eq_simProb_all`,
+  `postprocess_dist_le`             : the honest transcript distribution against the witness-free uniform
+                                      simulator: equal at every non-degenerate transcript, within twice the
+                                      simulator's mass of degenerate transcripts overall, closed under
+                                      deterministic post-processing.
 -/
 import Mathlib
 import FlashProveNext.Mask
@@ -471,6 +483,288 @@ theorem libra_mask_bijOn_hyperplane (h2 : (2 : F) ≠ 0) (hρ : ρ ≠ 0) (claim
 
 end libra
 
+/-! ## Upper-block tail blinding of a Reed–Solomon-encoded group and its joint rank
+
+A committed group of `Fpn2Rel2` (`DESC_VERSION_V2 = 2`) keeps a block of `ℓ = tail ≥ 4 Q + 16`
+uniformly random cells at the top of its vector. Under the opening protocol the verifier sees,
+of the tail, `m ≤ 4 Q` codeword values and one multilinear evaluation. The lemmas below give the
+rank of that linear view on the tail cells. -/
+
+section tail
+
+open Polynomial
+
+variable {F : Type*} [Field F]
+
+/-- **Upper-block Reed–Solomon surjectivity.** The cells `off, …, off + ℓ − 1` of a vector whose
+codeword is `x ↦ Σ_idx v_idx x^idx` contribute `Σ_j r_j x^(off + j)`. At `m ≤ ℓ` distinct nonzero
+points this contribution takes every value: the `ℓ` tail cells blind any `m` opened codeword
+values, wherever the block sits. -/
+theorem upper_block_rs_surjective {m ℓ : ℕ} (off : ℕ) (x : Fin m → F)
+    (hx : Function.Injective x) (hx0 : ∀ i, x i ≠ 0) (h : m ≤ ℓ) :
+    Function.Surjective
+      (fun (r : Fin ℓ → F) (i : Fin m) => ∑ j : Fin ℓ, r j * x i ^ (off + (j : ℕ))) := by
+  intro y
+  obtain ⟨r, hr⟩ := vandermonde_surjective x (fun i => x i ^ off) hx
+    (fun i => pow_ne_zero _ (hx0 i)) h y
+  refine ⟨r, ?_⟩
+  funext i
+  have := congrFun hr i
+  simp only at this
+  rw [← this, Finset.mul_sum]
+  exact Finset.sum_congr rfl fun j _ => by rw [pow_add]; ring
+
+/-- A pair of linear maps is jointly surjective when the first is surjective and the second is
+surjective on the kernel of the first. -/
+theorem joint_surjective_of_ker {G H1 H2 : Type*} [AddCommGroup G] [AddCommGroup H1]
+    [AddCommGroup H2] (L1 : G →+ H1) (L2 : G →+ H2) (h1 : Function.Surjective L1)
+    (h2 : ∀ y, ∃ r, L1 r = 0 ∧ L2 r = y) :
+    Function.Surjective (fun r : G => (L1 r, L2 r)) := by
+  rintro ⟨y1, y2⟩
+  obtain ⟨a, ha⟩ := h1 y1
+  obtain ⟨b, hb1, hb2⟩ := h2 (y2 - L2 a)
+  refine ⟨a + b, ?_⟩
+  simp only [map_add, ha, hb1, hb2, add_zero]
+  congr 1
+  abel
+
+/-- The vanishing polynomial `Z(X) = Π_i (X − x_i)` of the opened points. -/
+noncomputable def vanishingPoly {m : ℕ} (x : Fin m → F) : F[X] := ∏ i, (X - C (x i))
+
+theorem vanishingPoly_monic {m : ℕ} (x : Fin m → F) : (vanishingPoly x).Monic :=
+  monic_prod_of_monic _ _ fun i _ => monic_X_sub_C (x i)
+
+theorem vanishingPoly_natDegree {m : ℕ} (x : Fin m → F) : (vanishingPoly x).natDegree = m := by
+  unfold vanishingPoly
+  rw [natDegree_prod_of_monic _ _ fun i _ => monic_X_sub_C (x i)]
+  simp
+
+theorem vanishingPoly_eval {m : ℕ} (x : Fin m → F) (i : Fin m) :
+    (vanishingPoly x).eval (x i) = 0 := by
+  unfold vanishingPoly
+  rw [eval_prod]
+  exact Finset.prod_eq_zero (Finset.mem_univ i) (by simp)
+
+/-- The coefficients of `Z` are a tail assignment invisible to every opened codeword value. -/
+theorem vanishingPoly_coeff_sum {m ℓ : ℕ} (x : Fin m → F) (hm : m < ℓ) (i : Fin m) :
+    ∑ j : Fin ℓ, (vanishingPoly x).coeff j * x i ^ (j : ℕ) = 0 := by
+  rw [Fin.sum_univ_eq_sum_range (fun j => (vanishingPoly x).coeff j * x i ^ j) ℓ,
+    ← eval_eq_sum_range' (by rw [vanishingPoly_natDegree]; exact hm) (x i), vanishingPoly_eval]
+
+/-- **Joint tail rank: `m` Reed–Solomon openings and one evaluation row.** Let the `ℓ` tail cells
+be opened at `m < ℓ` distinct points (scalings `c_i ≠ 0`, e.g. `c_i = x_i^off`) and enter one more
+linear functional with coefficients `e` (a multilinear evaluation restricted to the tail). If `e`
+does not annihilate the coefficient vector of the vanishing polynomial of the opened points, the
+`m + 1` functionals are linearly independent on the tail: the joint view takes every value. The
+condition is necessary for independence only up to the choice of kernel vector; it is the explicit
+non-degeneracy event whose probability over the evaluation point is bounded in
+`Fpn2EndToEnd.tail_degenerate_card_le`. -/
+theorem rs_eval_joint_surjective {m ℓ : ℕ} (x c : Fin m → F) (hx : Function.Injective x)
+    (hc : ∀ i, c i ≠ 0) (hm : m < ℓ) (e : Fin ℓ → F)
+    (he : ∑ j : Fin ℓ, (vanishingPoly x).coeff j * e j ≠ 0) :
+    Function.Surjective (fun r : Fin ℓ → F =>
+      ((fun i : Fin m => c i * ∑ j : Fin ℓ, r j * x i ^ (j : ℕ)), ∑ j : Fin ℓ, r j * e j)) := by
+  rintro ⟨y, t⟩
+  obtain ⟨p, hp⟩ := vandermonde_surjective x c hx hc hm.le y
+  set κ := ∑ j : Fin ℓ, (vanishingPoly x).coeff j * e j with hκ
+  set s := (t - ∑ j : Fin ℓ, p j * e j) / κ with hs
+  refine ⟨fun j => p j + s * (vanishingPoly x).coeff j, ?_⟩
+  refine Prod.ext ?_ ?_
+  · funext i
+    have hpi := congrFun hp i
+    simp only at hpi ⊢
+    have hz := vanishingPoly_coeff_sum x hm i
+    have : ∑ j : Fin ℓ, (p j + s * (vanishingPoly x).coeff j) * x i ^ (j : ℕ)
+        = ∑ j : Fin ℓ, p j * x i ^ (j : ℕ)
+          + s * ∑ j : Fin ℓ, (vanishingPoly x).coeff j * x i ^ (j : ℕ) := by
+      rw [Finset.mul_sum, ← Finset.sum_add_distrib]
+      exact Finset.sum_congr rfl fun j _ => by ring
+    rw [this, hz, mul_zero, add_zero, hpi]
+  · simp only
+    have : ∑ j : Fin ℓ, (p j + s * (vanishingPoly x).coeff j) * e j
+        = ∑ j : Fin ℓ, p j * e j + s * κ := by
+      rw [hκ, Finset.mul_sum, ← Finset.sum_add_distrib]
+      exact Finset.sum_congr rfl fun j _ => by ring
+    rw [this, hs, div_mul_cancel₀ _ he]
+    ring
+
+end tail
+
+/-! ## Causal multi-round masking with challenge-dependent masks, and the simulator
+
+In the deployed argument the masking map of a round depends on earlier challenges (the Libra
+coefficient `ρ`, the opened positions, the evaluation point), hence on the transcript prefix. The
+statements below extend `multiround_independent_causal` to that setting and compare the honest
+transcript distribution with the witness-free uniform simulator. -/
+
+section CausalDep
+
+variable {m : ℕ} {W : Type*} {G H : Fin m → Type*}
+  [∀ i, AddCommGroup (G i)] [∀ i, AddCommGroup (H i)]
+
+/-- Prefix-measurability of a challenge-dependent masking map: the round-`i` map depends only on
+transcript coordinates `j < i`. -/
+def IsCausalHom (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) : Prop :=
+  ∀ (i : Fin m) (t t' : ∀ j, H j), (∀ j : Fin m, j < i → t j = t' j) → L i t = L i t'
+
+/-- The transcript of a prover whose round-`i` message is `A i w t + L i t (r i)`, with shift and
+masking map both functions of the strict transcript prefix. -/
+def evalTranscriptDep (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (w : W) (r : ∀ i, G i) : ∀ j, H j :=
+  evalTranscript (W := W × (∀ i, G i)) (G := fun _ : Fin m => Unit)
+    (fun i wr t => A i wr.1 t + L i t (wr.2 i)) (fun _ => 0) (w, r) (fun _ => ())
+
+/-- The transcript is the unique solution of the round equations. -/
+theorem evalTranscriptDep_eq_iff (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (hA : IsCausal A) (hL : IsCausalHom L)
+    (w : W) (r : ∀ i, G i) (t : ∀ j, H j) :
+    evalTranscriptDep A L w r = t ↔ ∀ i, A i w t + L i t (r i) = t i := by
+  have hc : IsCausal (W := W × (∀ i, G i)) (fun i wr t => A i wr.1 t + L i t (wr.2 i)) := by
+    intro i wr t t' h
+    simp only
+    rw [hA i wr.1 t t' h, hL i t t' h]
+  unfold evalTranscriptDep
+  rw [evalTranscript_eq_iff _ _ hc]
+  simp
+
+/-- **Exact fiber count at a non-degenerate transcript.** If every masking map along the
+transcript `t` is surjective, the number of mask tuples that produce `t` is
+`|Π G_i| / |Π H_i|`, for every witness. -/
+theorem multiround_dep_card [∀ i, Fintype (G i)] [∀ i, Fintype (H i)] [∀ i, DecidableEq (H i)]
+    (A : (i : Fin m) → W → (∀ j, H j) → H i) (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i)
+    (hA : IsCausal A) (hL : IsCausalHom L) (w : W) (t : ∀ j, H j)
+    (ht : ∀ i, Function.Surjective (L i t)) :
+    (Finset.univ.filter fun r : ∀ i, G i => evalTranscriptDep A L w r = t).card
+      * Fintype.card (∀ i, H i) = Fintype.card (∀ i, G i) := by
+  have heq : (Finset.univ.filter fun r : ∀ i, G i => evalTranscriptDep A L w r = t)
+      = Fintype.piFinset (fun i => Finset.univ.filter fun g : G i => L i t g = t i - A i w t) := by
+    ext r
+    simp only [Finset.mem_filter, Finset.mem_univ, true_and, Fintype.mem_piFinset,
+      evalTranscriptDep_eq_iff A L hA hL]
+    refine forall_congr' fun i => ?_
+    constructor
+    · intro h; rw [← h]; abel
+    · intro h; rw [h]; abel
+  rw [heq, Fintype.card_piFinset, Fintype.card_pi, Fintype.card_pi, ← Finset.prod_mul_distrib]
+  exact Finset.prod_congr rfl fun i _ => fiber_card_mul (L i t) (ht i) (t i - A i w t)
+
+/-- Witness-independence at a non-degenerate transcript. -/
+theorem multiround_dep_independent [∀ i, Fintype (G i)] [∀ i, Fintype (H i)]
+    [∀ i, DecidableEq (H i)]
+    (A : (i : Fin m) → W → (∀ j, H j) → H i) (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i)
+    (hA : IsCausal A) (hL : IsCausalHom L) (w w' : W) (t : ∀ j, H j)
+    (ht : ∀ i, Function.Surjective (L i t)) :
+    (Finset.univ.filter fun r : ∀ i, G i => evalTranscriptDep A L w r = t).card
+      = (Finset.univ.filter fun r : ∀ i, G i => evalTranscriptDep A L w' r = t).card := by
+  have h1 := multiround_dep_card A L hA hL w t ht
+  have h2 := multiround_dep_card A L hA hL w' t ht
+  have hpos : 0 < Fintype.card (∀ i, H i) := Fintype.card_pos
+  exact Nat.eq_of_mul_eq_mul_right hpos (h1.trans h2.symm)
+
+variable [∀ i, Fintype (G i)] [∀ i, Fintype (H i)] [∀ i, DecidableEq (H i)]
+
+/-- **The honest transcript distribution**: the probability, over uniform masks, that the prover
+holding witness `w` outputs the transcript `t`. -/
+noncomputable def honestProb (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (w : W) (t : ∀ j, H j) : ℝ :=
+  ((Finset.univ.filter fun r : ∀ i, G i => evalTranscriptDep A L w r = t).card : ℝ)
+    / (Fintype.card (∀ i, G i) : ℝ)
+
+/-- **The simulator**: a uniform element of the transcript space. It reads neither the witness
+nor the masks; the transcript space `Π_i H_i` is fixed by the public shape of the proof. -/
+noncomputable def simProb (_t : ∀ j, H j) : ℝ := ((Fintype.card (∀ i, H i) : ℝ))⁻¹
+
+theorem honestProb_sum_one (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (w : W) :
+    ∑ t : ∀ j, H j, honestProb A L w t = 1 := by
+  have hN : (0 : ℝ) < (Fintype.card (∀ i, G i) : ℝ) := Nat.cast_pos.mpr Fintype.card_pos
+  unfold honestProb
+  rw [← Finset.sum_div, ← Nat.cast_sum,
+    ← Finset.card_eq_sum_card_fiberwise (f := evalTranscriptDep A L w) (s := Finset.univ)
+      (t := Finset.univ) (fun _ _ => Finset.mem_univ _)]
+  rw [Finset.card_univ, div_self hN.ne']
+
+/-- **Exact simulation at a non-degenerate transcript.** The honest prover outputs `t` with
+exactly the simulator's probability `1 / |Π H_i|`, whatever the witness. -/
+theorem honestProb_eq_simProb (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (hA : IsCausal A) (hL : IsCausalHom L)
+    (w : W) (t : ∀ j, H j) (ht : ∀ i, Function.Surjective (L i t)) :
+    honestProb A L w t = simProb t := by
+  have h := multiround_dep_card A L hA hL w t ht
+  have hN : (0 : ℝ) < (Fintype.card (∀ i, G i) : ℝ) := Nat.cast_pos.mpr Fintype.card_pos
+  have hM : (0 : ℝ) < (Fintype.card (∀ i, H i) : ℝ) := Nat.cast_pos.mpr Fintype.card_pos
+  unfold honestProb simProb
+  rw [div_eq_iff hN.ne', ← h]
+  push_cast
+  field_simp
+
+/-- **Statistical distance to the simulator.** If the masking maps are surjective along every
+transcript of `Good`, the honest transcript distribution of any witness is within
+`2 · |Goodᶜ| / |Π H_i|` (in `ℓ_1`) of the uniform simulator: twice the simulator's probability of
+a degenerate transcript. With `Good = univ` the two distributions are identical. -/
+theorem honest_sim_dist_le (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (hA : IsCausal A) (hL : IsCausalHom L)
+    (Good : Finset (∀ j, H j)) (hGood : ∀ t ∈ Good, ∀ i, Function.Surjective (L i t)) (w : W) :
+    ∑ t : ∀ j, H j, |honestProb A L w t - simProb t|
+      ≤ 2 * ((Goodᶜ.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ)) := by
+  classical
+  have hM : (0 : ℝ) < (Fintype.card (∀ i, H i) : ℝ) := Nat.cast_pos.mpr Fintype.card_pos
+  have hnn : ∀ t, 0 ≤ honestProb A L w t := fun t => by unfold honestProb; positivity
+  have hsnn : ∀ t : ∀ j, H j, 0 ≤ simProb t := fun t => by unfold simProb; positivity
+  have hgood : ∀ t ∈ Good, honestProb A L w t = simProb t :=
+    fun t ht => honestProb_eq_simProb A L hA hL w t (hGood t ht)
+  have hsplit : ∀ f : (∀ j, H j) → ℝ, ∑ t, f t = ∑ t ∈ Good, f t + ∑ t ∈ Goodᶜ, f t := fun f => by
+    rw [← Finset.sum_add_sum_compl Good f]
+  have hsimGood : ∑ t ∈ Good, simProb t = (Good.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ) := by
+    simp [simProb, div_eq_mul_inv]
+  have hsimBad : ∑ t ∈ Goodᶜ, simProb t = (Goodᶜ.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ) := by
+    simp [simProb, div_eq_mul_inv]
+  have hcard : (Good.card : ℝ) + (Goodᶜ.card : ℝ) = (Fintype.card (∀ i, H i) : ℝ) := by
+    have := Finset.card_add_card_compl Good
+    exact_mod_cast this
+  have hhonBad : ∑ t ∈ Goodᶜ, honestProb A L w t
+      = (Goodᶜ.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ) := by
+    have h1 := honestProb_sum_one A L w
+    rw [hsplit, Finset.sum_congr rfl hgood, hsimGood] at h1
+    have : (Goodᶜ.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ)
+        = 1 - (Good.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ) := by
+      rw [eq_sub_iff_add_eq, ← add_div, add_comm, hcard, div_self hM.ne']
+    linarith
+  rw [hsplit]
+  have hz : ∑ t ∈ Good, |honestProb A L w t - simProb t| = 0 :=
+    Finset.sum_eq_zero fun t ht => by rw [hgood t ht, sub_self, abs_zero]
+  rw [hz, zero_add]
+  calc ∑ t ∈ Goodᶜ, |honestProb A L w t - simProb t|
+      ≤ ∑ t ∈ Goodᶜ, (honestProb A L w t + simProb t) :=
+        Finset.sum_le_sum fun t _ => by
+          rw [abs_le]
+          constructor <;> linarith [hnn t, hsnn t]
+    _ = 2 * ((Goodᶜ.card : ℝ) / (Fintype.card (∀ i, H i) : ℝ)) := by
+        rw [Finset.sum_add_distrib, hhonBad, hsimBad]; ring
+
+/-- **Perfect simulation without degenerate transcripts.** If every masking map is surjective
+along every transcript, the honest transcript distribution of every witness is the simulator's
+uniform distribution. -/
+theorem honestProb_eq_simProb_all (A : (i : Fin m) → W → (∀ j, H j) → H i)
+    (L : ∀ i : Fin m, (∀ j, H j) → G i →+ H i) (hA : IsCausal A) (hL : IsCausalHom L)
+    (hs : ∀ t i, Function.Surjective (L i t)) (w : W) :
+    honestProb A L w = simProb :=
+  funext fun t => honestProb_eq_simProb A L hA hL w t (hs t)
+
+/-- **Closure under deterministic post-processing.** Any function `φ` of the transcript (the wire
+encoding, the Merkle openings recomputed from opened values, a distinguisher's view) has output
+distributions at most as far apart as the transcripts. -/
+theorem postprocess_dist_le {T K : Type*} [Fintype T] [Fintype K] [DecidableEq K]
+    (φ : T → K) (p q : T → ℝ) :
+    ∑ k : K, |∑ t ∈ Finset.univ.filter (fun t => φ t = k), (p t - q t)| ≤ ∑ t : T, |p t - q t| := by
+  calc ∑ k : K, |∑ t ∈ Finset.univ.filter (fun t => φ t = k), (p t - q t)|
+      ≤ ∑ k : K, ∑ t ∈ Finset.univ.filter (fun t => φ t = k), |p t - q t| :=
+        Finset.sum_le_sum fun k _ => Finset.abs_sum_le_sum_abs _ _
+    _ = ∑ t : T, |p t - q t| := by
+        rw [← Finset.sum_fiberwise (s := Finset.univ) (g := φ) (f := fun t => |p t - q t|)]
+
+end CausalDep
+
 end FlashProveNext
 
 #print axioms FlashProveNext.fiber_card_mul
@@ -493,3 +787,18 @@ end FlashProveNext
 #print axioms FlashProveNext.libra_transcript_independent
 #print axioms FlashProveNext.libra_const_unique
 #print axioms FlashProveNext.libra_mask_bijOn_hyperplane
+#print axioms FlashProveNext.upper_block_rs_surjective
+#print axioms FlashProveNext.joint_surjective_of_ker
+#print axioms FlashProveNext.vanishingPoly_monic
+#print axioms FlashProveNext.vanishingPoly_natDegree
+#print axioms FlashProveNext.vanishingPoly_eval
+#print axioms FlashProveNext.vanishingPoly_coeff_sum
+#print axioms FlashProveNext.rs_eval_joint_surjective
+#print axioms FlashProveNext.evalTranscriptDep_eq_iff
+#print axioms FlashProveNext.multiround_dep_card
+#print axioms FlashProveNext.multiround_dep_independent
+#print axioms FlashProveNext.honestProb_sum_one
+#print axioms FlashProveNext.honestProb_eq_simProb
+#print axioms FlashProveNext.honest_sim_dist_le
+#print axioms FlashProveNext.honestProb_eq_simProb_all
+#print axioms FlashProveNext.postprocess_dist_le

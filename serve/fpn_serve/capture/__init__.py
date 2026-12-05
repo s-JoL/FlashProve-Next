@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Zero-synchronization streaming capture: ports/layout, staging ring, DMA sink, 16-token page store.
 
-Stdlib-only at import time (torch is imported lazily by the CUDA backend).  Never imports ``prover/`` or
-``flashprove_next``.
+Stdlib-only at import time (torch is imported lazily by the CUDA backend).  Never imports ``prover/``.
 """
 from .ports import *  # noqa: F401,F403
 from .ring import (AsyncRead, CpuRingBackend, RingNotReadyError, RingOverflowError, RingStateError, Span,  # noqa: F401

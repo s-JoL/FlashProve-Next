@@ -4,9 +4,8 @@
     PYTHONPATH=prover:serve:verifier/python python3.14 -W error -m unittest \
         tests/unit/test_e2e_real_model_and_zk.py
 
-The samples below are SYNTHETIC stand-ins with the same structure the real-model bench
-(`bench/tier2/bench_e2e_real_model.py`) extracts on the GPU host; the witness mapping, lowering, prover and
-both verifiers are the same code paths.  Every container is checked by BOTH the Rust
+The samples below are SYNTHETIC stand-ins with the structure of real-checkpoint samples; the witness mapping,
+lowering, prover and both verifiers are the production relation-4 code paths.  Every container is checked by BOTH the Rust
 `core/target/release/fpn-verify` (built on demand) and the detached Python `fpn_verify_ref` (fresh
 interpreter whose import path holds only `verifier/python`), with the circuit root pinned.
 """

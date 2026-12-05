@@ -1,6 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """NVRTC loader + launch helpers for ``tap_kernels.cu`` (lazy torch; nothing here runs without a CUDA device).
 
+R4 (side-stream fork inside CUDA graphs): when the ring backend owns a ``tap_stream``, :class:`TapLauncher` learns the
+per-forward tap sequence on the first complete forward (serial), then forks eligible taps onto the side stream
+(``record_event`` on the main stream -> side ``wait_event`` -> tap -> side ``record_event``) and joins each fork back
+into the main stream at the very next tap call ("lag-1"), at the end of the forward (all slots covered), and in
+``begin_step`` / ``end_step`` / ``advance``.  A tap is forked only if its successor in the learned plan is in the same
+capture context and cannot have overwritten its sources: attention taps (inside the engine's attention op, a possible
+piecewise-graph split point) are never forked nor pended across, and a residual pair tap is never pended across another
+pair tap (the fused add+RMSNorm between them updates the residual in place).  A forward that diverges from the plan
+disables R4 for good; if the divergence could have exposed a pending fork it also raises ``ctl[2]``.
+
 All scalar kernel parameters are 32-bit ``int`` (see the .cu header), so the launcher only ever passes Python ints for
 scalars and tensors for pointers -- no 32/64-bit marshalling ambiguity.  No ``synchronize`` anywhere: the launches are
 ordinary stream-ordered kernels and are CUDA-graph capturable.
@@ -377,6 +387,7 @@ class TapLauncher:
     def __init__(self, backend: Any, ring_stride_u16: int, slots: Any = None) -> None:
         self.ext = _load_cpp_ext()
         self.k = None if self.ext is not None else compile_kernels()
+        self.backend = backend
         self.buf = backend.buf
         self.ctl = backend.ctl
         self.capacity = int(backend.capacity_rows)
@@ -386,6 +397,76 @@ class TapLauncher:
             self.ctx_id = int(self.ext.create_ring_ctx(
                 self.buf, self.ctl, self.stride, self.capacity,
                 [int(s.offset) for s in slots], [int(s.width) for s in slots]))
+        self._r4_init(slots)
+
+    # ------------------------------------------------------------------------------------------------ R4 fork plan
+    def _r4_init(self, slots: Any) -> None:
+        self.r4 = getattr(self.backend, "tap_stream", None) is not None and slots is not None and len(slots) > 0
+        self._r4_total = len({int(s.offset) for s in slots}) if slots else 0
+        self._r4_seq: Optional[tuple[str, ...]] = None        # frozen per-forward tap-kind plan
+        self._r4_learn: list[str] = []
+        self._r4_pos = 0
+        self._r4_cov: set[int] = set()
+        self._r4_pending_kind: Optional[str] = None
+        self.r4_stats = dict(forked=0, serial=0, forwards=0, hazards=0)
+        self.r4_disabled: Optional[str] = None
+
+    def _r4_reset_forward(self) -> None:
+        self._r4_learn = []
+        self._r4_pos = 0
+        self._r4_cov = set()
+
+    def _r4_fork_ok(self, kind: str) -> bool:
+        seq, p = self._r4_seq, self._r4_pos
+        if seq is None or p + 1 >= len(seq) or seq[p] != kind:
+            return False
+        nxt = seq[p + 1]
+        if kind == "attn" or nxt == "attn":
+            return False                                     # never pend a fork across the attention op
+        if kind == "pair" and nxt == "pair":
+            return False                                     # in-place residual update between consecutive pairs
+        return self.backend.fork_allowed()
+
+    def _r4_disable(self, reason: str) -> None:
+        self.r4 = False
+        self.r4_disabled = reason
+
+    def _run(self, kind: str, offsets: tuple, sources: tuple, fn: Callable[[], None]) -> None:
+        if not getattr(self, "r4", False):
+            fn()
+            return
+        be = self.backend
+        seq, p = self._r4_seq, self._r4_pos
+        if seq is not None and (p >= len(seq) or seq[p] != kind):
+            prev = self._r4_pending_kind
+            be.join_taps()
+            if prev is not None and (kind == "attn" or (prev == "pair" and kind == "pair")):
+                self.r4_stats["hazards"] += 1
+                be.mark_violation()                          # the pending fork may have read overwritten sources
+            self._r4_disable(f"tap #{p} is {kind!r}, learned plan expected "
+                             f"{seq[p] if p < len(seq) else 'end of forward'!r}")
+            fn()
+            return
+        be.join_taps()                                       # lag-1 join of the previous fork
+        self._r4_pending_kind = None
+        if self._r4_fork_ok(kind):
+            be.fork_tap(fn, sources)
+            self._r4_pending_kind = kind
+            self.r4_stats["forked"] += 1
+        else:
+            fn()
+            self.r4_stats["serial"] += 1
+        if seq is None:
+            self._r4_learn.append(kind)
+        self._r4_cov.update(offsets)
+        self._r4_pos += 1
+        if len(self._r4_cov) >= self._r4_total:              # the forward wrote every slot: join before it ends
+            be.join_taps()
+            self._r4_pending_kind = None
+            if seq is None:
+                self._r4_seq = tuple(self._r4_learn)
+            self.r4_stats["forwards"] += 1
+            self._r4_reset_forward()
 
     def close(self) -> None:
         if self.ext is not None and self.ctx_id:
@@ -400,7 +481,7 @@ class TapLauncher:
         if n_max > 0:
             self.k[name]((n_max, gy, 1), (_BLOCK, 1, 1), args)
 
-    def tap_port(self, x: Any, slot: PortSlot) -> None:
+    def _tap_port_impl(self, x: Any, slot: PortSlot) -> None:
         if self.ext is not None and x.dim() == 2 and x.stride(1) == 1 and x.shape[1] == slot.width:
             self.ext.launch_tap_single_port(
                 x, int(x.stride(0)), self.buf, self.stride, self.capacity, self.ctl, int(x.shape[0]), slot.offset, slot.width)
@@ -415,7 +496,7 @@ class TapLauncher:
         self._launch("tap_single_port", n, self._gy(slot.width),
                      (v, st, self.buf, self.stride, self.capacity, self.ctl, n, slot.offset, slot.width))
 
-    def tap_residual_and_norm(self, res: Any, res_slot: PortSlot, nrm: Optional[Any], nrm_slot: Optional[PortSlot]) -> None:
+    def _tap_residual_and_norm_impl(self, res: Any, res_slot: PortSlot, nrm: Optional[Any], nrm_slot: Optional[PortSlot]) -> None:
         if self.ext is not None and res.dim() == 2 and res.stride(1) == 1:
             n = int(res.shape[0])
             if nrm is None or nrm_slot is None:
@@ -445,7 +526,7 @@ class TapLauncher:
                      (rv, rst, res_slot.offset, res_slot.width, nv, nst, noff, nw,
                       self.buf, self.stride, self.capacity, self.ctl, n))
 
-    def tap_attn_no_kv(self, q: Any, o: Any, lse: Any, q_slot: PortSlot, o_slot: PortSlot, lse_slot: PortSlot) -> None:
+    def _tap_attn_no_kv_impl(self, q: Any, o: Any, lse: Any, q_slot: PortSlot, o_slot: PortSlot, lse_slot: PortSlot) -> None:
         """``lse`` is the attention kernel's fp32 ``[nq, tokens]`` (head-major, unit token stride)."""
         if self.ext is not None and q.is_contiguous() and o.is_contiguous() and lse.stride(1) == 1:
             n = int(q.shape[0])
@@ -473,7 +554,7 @@ class TapLauncher:
                       lv, int(lv.stride(0)), lse_slot.offset, int(lv.shape[0]),
                       self.buf, self.stride, self.capacity, self.ctl, n))
 
-    def tap_expert_ids(self, ids: Any, slot: PortSlot) -> None:
+    def _tap_expert_ids_impl(self, ids: Any, slot: PortSlot) -> None:
         import torch
 
         if ids.ndim != 2:
@@ -498,7 +579,25 @@ class TapLauncher:
         self._launch("tap_expert_ids_i32_to_u16", n, 1,
                      (iv, int(iv.stride(0)), slot.offset, slot.width, self.buf, self.stride, self.capacity, self.ctl, n))
 
+    # ------------------------------------------------------------------------------------------------ public taps
+    def tap_port(self, x: Any, slot: PortSlot) -> None:
+        self._run("port", (int(slot.offset),), (x,), lambda: self._tap_port_impl(x, slot))
+
+    def tap_residual_and_norm(self, res: Any, res_slot: PortSlot, nrm: Optional[Any], nrm_slot: Optional[PortSlot]) -> None:
+        offs = (int(res_slot.offset),) if nrm_slot is None else (int(res_slot.offset), int(nrm_slot.offset))
+        self._run("pair", offs, (res, nrm), lambda: self._tap_residual_and_norm_impl(res, res_slot, nrm, nrm_slot))
+
+    def tap_attn_no_kv(self, q: Any, o: Any, lse: Any, q_slot: PortSlot, o_slot: PortSlot, lse_slot: PortSlot) -> None:
+        """``lse`` is the attention kernel's fp32 ``[nq, tokens]`` (head-major, unit token stride)."""
+        self._run("attn", (int(q_slot.offset), int(o_slot.offset), int(lse_slot.offset)), (q, o, lse),
+                  lambda: self._tap_attn_no_kv_impl(q, o, lse, q_slot, o_slot, lse_slot))
+
+    def tap_expert_ids(self, ids: Any, slot: PortSlot) -> None:
+        self._run("ids", (int(slot.offset),), (ids,), lambda: self._tap_expert_ids_impl(ids, slot))
+
     def advance(self) -> None:
+        if self.r4:
+            self.backend.join_taps()
         if self.ext is not None:
             self.ext.launch_advance_cursor_u64(self.ctl)
             return

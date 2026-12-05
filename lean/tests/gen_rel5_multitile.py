@@ -5,7 +5,7 @@
 
 This is the ONLY script here that needs the repository: it imports the CPU prover
 (`prover/fpn_prover/backend/folded_vec.py`, pure Python `pair_open`, no GPU), the `Fp3` addition of
-`flashprove_next/field.py` (for the fold-layer hook) and the independent
+`prover/fpn_prover/backend/field.py` (for the fold-layer hook) and the independent
 reference verifier (`verifier/python/fpn_verify_ref/folded_vec.py::verify_vec`). The checker reads the
 committed JSON and imports none of them. Regenerate (needs numpy; about a minute of CPU):
 
@@ -36,7 +36,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "prover"))
 sys.path.insert(0, os.path.join(REPO, "verifier", "python"))
 
-from flashprove_next.field import ONE as HONE, hadd as HADD  # noqa: E402
+from fpn_prover.backend.field import ONE as HONE, hadd as HADD  # noqa: E402
 from fpn_prover.backend import folded_vec as FV  # noqa: E402
 from fpn_prover.backend.fpn2 import REL_FOLDED_VEC_MATMUL, profile_id  # noqa: E402
 from fpn_verify_ref import folded_vec as RV  # noqa: E402
