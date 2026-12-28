@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>FlashProve-Next</title>
+  <title>FlashProve-Next · Research archive</title>
   <meta name="description" content="Verifiable inference for production LLM APIs: vLLM keeps serving native floating point, and anyone can check the proof on a CPU or in the browser, without the weights. Try the WebAssembly verifier on a real FPN2 proof." />
   <meta property="og:title" content="FlashProve-Next: verifiable inference for production LLM APIs" />
   <meta property="og:description" content="Commit to every tensor once, prove the units a client's challenge selects, verify on a CPU without weights. Run the WebAssembly verifier in this page." />
@@ -161,6 +161,11 @@
     footer { padding-block: 34px 48px; font-size: 0.88rem; color: var(--ink-3); }
     footer a { color: var(--ink-2); }
     [hidden] { display: none !important; }
+    .followup { background:var(--ok-bg); border-bottom:1px solid var(--rule); color:var(--ink); font: 1rem/1.55 var(--sans) }
+    .followup .wrap { padding-block:1rem }
+    .followup a { color:var(--ok); font-weight:650; text-decoration:underline; text-underline-offset:3px }
+    .followup p { margin:0; color:var(--ink) }
+    .followup p + p { margin-top:.35rem; font-size:.92rem }
   </style>
 </head>
 <body>
@@ -179,9 +184,15 @@
 </header>
 
 <main>
+<aside class="followup" aria-label="New research">
+  <div class="wrap">
+    <p><strong>New research → <a href="https://s-jol.github.io/FlashProve-Serve/">FlashProve-Serve</a></strong> checks a signed API reply after delivery, even when the reasoning stays private.</p>
+    <p><a href="https://s-jol.github.io/FlashProve-Serve/hidden.html">Verify a reply</a> · <a href="https://s-jol.github.io/FlashProve-Serve/paper.pdf">Serve paper</a> · <a href="https://github.com/s-JoL/FlashProve-Serve">Serve code</a></p>
+  </div>
+</aside>
 <div class="hero">
   <div class="wrap">
-    <div class="kicker">Version 2.0.0 · Research system · Apache 2.0</div>
+    <div class="kicker">Archived research · Version 2.0.0 · <a href="https://arxiv.org/abs/2611.33741v2">Next paper on arXiv</a></div>
     <p class="notice">Independent personal research project; not affiliated with or endorsed by Anthropic. FlashProve is © Anthropic PBC.</p>
     <h1>Verifiable inference for production LLM APIs</h1>
     <p class="lede">vLLM keeps serving native floating-point and block-quantized weights (<code>bf16</code>,

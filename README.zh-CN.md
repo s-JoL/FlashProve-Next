@@ -1,5 +1,9 @@
 # FlashProve-Next
 
+> **后续研究 → [FlashProve-Serve](https://github.com/s-JoL/FlashProve-Serve)** · [验证一条签名回复](https://s-jol.github.io/FlashProve-Serve/hidden.html) · [阅读新论文](https://s-jol.github.io/FlashProve-Serve/paper.pdf) · [中文介绍](https://s-jol.github.io/FlashProve-Serve/zh.html)
+>
+> 在 FlashProve-Serve 中，客户可以事后选定已收到的回复，核验包含私有推理在内的整条回复的评分。这里保留的是对执行轨迹做抽样检查的 FlashProve-Next。[Next 论文（arXiv v2）](https://arxiv.org/abs/2611.33741v2) · [原版演示](https://s-jol.github.io/FlashProve-Next/#verify)
+
 > **Independent personal research project by Liang Song; not affiliated with or endorsed by
 > Anthropic. FlashProve is © Anthropic PBC.**
 > 本项目是宋亮（Liang Song）的独立个人研究，与 Anthropic 无隶属关系，也未获其背书。FlashProve 版权归 Anthropic PBC 所有。
