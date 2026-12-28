@@ -1,8 +1,8 @@
 # FlashProve-Next
 
-> **Current research → [FlashProve-Serve](https://github.com/s-JoL/FlashProve-Serve)** · [Verify a signed reply](https://s-jol.github.io/FlashProve-Serve/hidden.html) · [Read the new paper](https://s-jol.github.io/FlashProve-Serve/paper.pdf)
+> **Current research → [FlashProve-Serve](https://github.com/s-JoL/FlashProve-Serve)** · [System design](https://s-jol.github.io/FlashProve-Serve/engineering.html) · [Compare signed replies](https://s-jol.github.io/FlashProve-Serve/compare.html#Q06) · [New paper](https://s-jol.github.io/FlashProve-Serve/paper.pdf)
 >
-> FlashProve-Serve checks an entire signed reply selected after delivery, including private reasoning. This archive preserves FlashProve-Next, which checks sampled parts of an execution trace. [Next paper (arXiv v2)](https://arxiv.org/abs/2611.33741v2) · [Original demo](https://s-jol.github.io/FlashProve-Next/#verify)
+> FlashProve-Serve builds verifiable inference infrastructure for LLM APIs. The same customer protocol works across model profiles, from signed delivery to a later, independently verified audit. This archive preserves the earlier work on sampling execution traces. [Next paper (arXiv v2)](https://arxiv.org/abs/2611.33741v2) · [Original demo](https://s-jol.github.io/FlashProve-Next/#verify)
 
 Version 2.0.0 · Research system by Liang Song ·
 [![License](https://img.shields.io/badge/License-Apache_2.0-slategray)](LICENSE)

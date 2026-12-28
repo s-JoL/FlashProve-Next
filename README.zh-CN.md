@@ -1,8 +1,8 @@
 # FlashProve-Next
 
-> **后续研究 → [FlashProve-Serve](https://github.com/s-JoL/FlashProve-Serve)** · [验证一条签名回复](https://s-jol.github.io/FlashProve-Serve/hidden.html) · [阅读新论文](https://s-jol.github.io/FlashProve-Serve/paper.pdf) · [中文介绍](https://s-jol.github.io/FlashProve-Serve/zh.html)
+> **后续研究 → [FlashProve-Serve](https://github.com/s-JoL/FlashProve-Serve)** · [中文介绍](https://s-jol.github.io/FlashProve-Serve/zh.html) · [对比签名回复](https://s-jol.github.io/FlashProve-Serve/compare.html#Q06) · [阅读新论文](https://s-jol.github.io/FlashProve-Serve/paper.pdf)
 >
-> 在 FlashProve-Serve 中，客户可以事后选定已收到的回复，核验包含私有推理在内的整条回复的评分。这里保留的是对执行轨迹做抽样检查的 FlashProve-Next。[Next 论文（arXiv v2）](https://arxiv.org/abs/2611.33741v2) · [原版演示](https://s-jol.github.io/FlashProve-Next/#verify)
+> FlashProve-Serve 研究面向大模型 API 的可验证推理基础设施。交付与审计协议和具体模型解耦，客户可以保存签名回复，事后选择要核验的请求，并在本地验证。这里保留的是对执行轨迹做抽样检查的 FlashProve-Next。[Next 论文（arXiv v2）](https://arxiv.org/abs/2611.33741v2) · [原版演示](https://s-jol.github.io/FlashProve-Next/#verify)
 
 > **Independent personal research project by Liang Song; not affiliated with or endorsed by
 > Anthropic. FlashProve is © Anthropic PBC.**
